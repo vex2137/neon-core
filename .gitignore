@@ -4,3 +4,6 @@ node_modules/
 dist/
 *.zip
 *.dat
+*.dat.bak
+*.dat.tmp
+*.dat.corrupt

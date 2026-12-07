@@ -1,6 +1,6 @@
 //! Zero-allocation in-game HUD: bars, wave counter, minimap, dash cooldown arc, and virtual sticks.
 
-use super::{draw_centered_text, draw_right_text, CYAN, GOLD, PINK, PURPLE};
+use super::{draw_centered_text, draw_neon_corners, draw_right_text, CYAN, GOLD, PINK, PURPLE};
 use crate::effects::TextBuf;
 use crate::enemies::EnemyKind;
 use crate::game::{Game, Viewport, ARENA_RADIUS};
@@ -12,6 +12,40 @@ use crate::progression::{combo_xp_multiplier, WAVE_DURATION};
 use macroquad::prelude::*;
 use std::fmt::Write;
 
+/// Computed vertical layout coordinates for the top-center HUD block & wave event banner
+/// ensuring labels never overlap on wide or compact viewports.
+#[derive(Clone, Copy, Debug)]
+pub struct TopHudLayout {
+    pub centered_in_top_bar: bool,
+    pub wave_y: f32,
+    pub subtitle_y: f32,
+    pub banner_y: f32,
+    pub banner_h: f32,
+    pub banner_title_y: f32,
+    pub banner_sub_y: f32,
+}
+
+#[inline]
+pub fn compute_top_hud_layout(free_gap: f32, lvl_bar_y: f32) -> TopHudLayout {
+    let centered_in_top_bar = free_gap >= 210.0;
+    let (wave_y, subtitle_y, banner_y) = if centered_in_top_bar {
+        (25.0, 48.0, 72.0)
+    } else {
+        let wy = lvl_bar_y + 26.0;
+        (wy, wy + 20.0, wy + 34.0)
+    };
+    let banner_h = 52.0;
+    TopHudLayout {
+        centered_in_top_bar,
+        wave_y,
+        subtitle_y,
+        banner_y,
+        banner_h,
+        banner_title_y: banner_y + 20.0,
+        banner_sub_y: banner_y + 41.0,
+    }
+}
+
 pub fn render_hud(game: &Game, vp: Viewport) {
     let s = vp.scale;
     let vw = vp.vw;
@@ -19,9 +53,31 @@ pub fn render_hud(game: &Game, vp: Viewport) {
     let compact = vw < 700.0;
     let pause_rect = pause_button_rect(vp);
 
-    // Left: HULL, optional Plasma SHIELD, & LVL/XP bars
+    // Left: HULL, optional Plasma SHIELD, & LVL/XP bars inside sleek neon HUD frame
     let bar_w = (vw * if compact { 0.24 } else { 0.22 }).clamp(125.0, 195.0);
     let lbl_sz = if compact { 15.0 } else { 17.0 };
+    let stage = game.current_stage();
+    let left_panel_h = if game.player.max_shield > 0.0 {
+        78.0
+    } else {
+        68.0
+    };
+    draw_rectangle(
+        (sx_pad - 6.0) * s,
+        7.0 * s,
+        (bar_w + 12.0) * s,
+        left_panel_h * s,
+        Color::from_rgba(6, 11, 24, 175),
+    );
+    draw_neon_corners(
+        (sx_pad - 6.0) * s,
+        7.0 * s,
+        (bar_w + 12.0) * s,
+        left_panel_h * s,
+        7.0 * s,
+        1.5 * s,
+        stage.grid_color(170),
+    );
 
     let mut hull_buf = TextBuf::<32>::new();
     let _ = write!(
@@ -115,7 +171,10 @@ pub fn render_hud(game: &Game, vp: Viewport) {
         );
     }
 
-    // Right: SHARDS, DIFF/FPS, COMBO & OVERDRIVE
+    let gp_active = game.ui_focus.gamepad_nav_active || game.gamepad.last_snapshot.connected;
+    let gp_layout = game.gamepad.layout();
+
+    // Right: SHARDS, DIFF/FPS, COMBO, OVERDRIVE & ENDLESS
     let right_edge = pause_rect.x - 12.0;
     let shard_sz = if compact { 15.0 } else { 18.0 };
     let mut shard_buf = TextBuf::<32>::new();
@@ -130,11 +189,17 @@ pub fn render_hud(game: &Game, vp: Viewport) {
     let shard_w = shard_w_phys / s;
 
     let diff = game.difficulty();
+    let stable_fps = game.metrics.display_fps();
+    let shown_fps = if stable_fps > 0 {
+        stable_fps
+    } else {
+        get_fps() as u32
+    };
     let mut meta_buf = TextBuf::<32>::new();
     if diff.id > 0 {
-        let _ = write!(&mut meta_buf, "{} | {} FPS", diff.name, get_fps());
+        let _ = write!(&mut meta_buf, "{} | {} FPS", diff.name, shown_fps);
     } else {
-        let _ = write!(&mut meta_buf, "{} FPS", get_fps());
+        let _ = write!(&mut meta_buf, "{} FPS", shown_fps);
     }
     draw_right_text(
         meta_buf.as_str(),
@@ -168,64 +233,147 @@ pub fn render_hud(game: &Game, vp: Viewport) {
             (if compact { 13.0 } else { 14.5 }) * s,
             GOLD,
         );
+        right_row_y += 17.0;
+    } else if game.player.overdrive_charge >= 100.0 {
+        let mut od_buf = TextBuf::<36>::new();
+        if gp_active {
+            let _ = write!(&mut od_buf, "OVERDRIVE {}", gp_layout.overdrive_label());
+        } else {
+            od_buf.push_str("OVERDRIVE READY [F]");
+        }
+        draw_right_text(
+            od_buf.as_str(),
+            right_edge * s,
+            right_row_y * s,
+            (if compact { 12.0 } else { 13.5 }) * s,
+            GOLD,
+        );
+        right_row_y += 16.0;
+    }
+    if gp_active {
+        let mut emp_buf = TextBuf::<36>::new();
+        if game.player.manual_emp_cd <= 0.0 {
+            let _ = write!(&mut emp_buf, "EMP {}", gp_layout.emp_label());
+        } else {
+            let _ = write!(
+                &mut emp_buf,
+                "EMP {:.1}s {}",
+                game.player.manual_emp_cd,
+                gp_layout.emp_label()
+            );
+        }
+        draw_right_text(
+            emp_buf.as_str(),
+            right_edge * s,
+            right_row_y * s,
+            (if compact { 11.5 } else { 13.0 }) * s,
+            if game.player.manual_emp_cd <= 0.0 {
+                PURPLE
+            } else {
+                LIGHTGRAY
+            },
+        );
+        right_row_y += 16.0;
+    }
+    if !game.touch.touch_ui_visible {
+        let mut dash_buf = TextBuf::<36>::new();
+        if game.player.dash_cd <= 0.0 {
+            if gp_active {
+                let _ = write!(&mut dash_buf, "DASH {}", gp_layout.dash_label());
+            } else {
+                dash_buf.push_str("DASH [SPACE]");
+            }
+        } else {
+            let _ = write!(&mut dash_buf, "DASH {:.1}s", game.player.dash_cd);
+        }
+        draw_right_text(
+            dash_buf.as_str(),
+            right_edge * s,
+            right_row_y * s,
+            (if compact { 11.5 } else { 13.0 }) * s,
+            if game.player.dash_cd <= 0.0 {
+                CYAN
+            } else {
+                LIGHTGRAY
+            },
+        );
+        right_row_y += 16.0;
+    }
+    if game.endless_mode {
+        let mut end_buf = TextBuf::<32>::new();
+        let _ = write!(&mut end_buf, "NIESKONCZONY x{}", game.endless_loop.max(1));
+        draw_right_text(
+            end_buf.as_str(),
+            right_edge * s,
+            right_row_y * s,
+            (if compact { 12.0 } else { 13.5 }) * s,
+            PURPLE,
+        );
     }
 
-    // Center: WAVE dynamically centered in free gap between Left and Right blocks
-    let left_end = sx_pad + bar_w + 12.0;
-    let right_start = right_edge - shard_w - 12.0;
+    // Center: WAVE dynamically centered in free gap between Left and Right blocks (zero overlap)
+    let left_end = sx_pad + bar_w + 14.0;
+    let right_start = right_edge - shard_w - 14.0;
     let free_gap = right_start - left_end;
+    let top_layout = compute_top_hud_layout(free_gap, lvl_bar_y);
 
-    let mut wave_buf = TextBuf::<24>::new();
-    let _ = write!(&mut wave_buf, "WAVE {}", game.wave);
-    let mut timer_buf = TextBuf::<32>::new();
-    let _ = write!(
-        &mut timer_buf,
-        "{}s{}",
-        (WAVE_DURATION - game.wave_timer).ceil().max(1.0) as i32,
-        game.wave_event.tag()
-    );
-
-    if free_gap >= 110.0 {
-        let wave_cx = left_end + free_gap * 0.5;
-        draw_centered_text(
-            wave_buf.as_str(),
-            wave_cx * s,
-            26.0 * s,
-            (if compact { 19.0 } else { 23.0 }) * s,
-            PINK,
-        );
-        draw_centered_text(
-            timer_buf.as_str(),
-            wave_cx * s,
-            45.0 * s,
-            (if compact { 13.0 } else { 15.0 }) * s,
-            LIGHTGRAY,
+    let mut wave_buf = TextBuf::<48>::new();
+    let _ = write!(&mut wave_buf, "POZ {} | FALA {}", stage.level, game.wave);
+    let mut timer_buf = TextBuf::<48>::new();
+    let scenario = game.scenario();
+    if scenario.id > 0 {
+        let _ = write!(
+            &mut timer_buf,
+            "{}s{} | {}",
+            (WAVE_DURATION - game.wave_timer).ceil().max(1.0) as i32,
+            game.wave_event.tag(),
+            scenario.short_name
         );
     } else {
-        let mut combined = TextBuf::<48>::new();
         let _ = write!(
-            &mut combined,
-            "{} | {}",
-            wave_buf.as_str(),
-            timer_buf.as_str()
-        );
-        draw_centered_text(
-            combined.as_str(),
-            vw * 0.5 * s,
-            (lvl_bar_y + 26.0) * s,
-            16.0 * s,
-            PINK,
+            &mut timer_buf,
+            "{}s{} | {}",
+            (WAVE_DURATION - game.wave_timer).ceil().max(1.0) as i32,
+            game.wave_event.tag(),
+            stage.name
         );
     }
 
-    // Wave Event / Beacon announcement banner
+    let wave_cx = if top_layout.centered_in_top_bar {
+        left_end + free_gap * 0.5
+    } else {
+        vw * 0.5
+    };
+    let wave_font = if compact || !top_layout.centered_in_top_bar {
+        17.5
+    } else {
+        21.0
+    };
+    let sub_font = if compact || !top_layout.centered_in_top_bar {
+        12.0
+    } else {
+        13.5
+    };
+    draw_centered_text(
+        wave_buf.as_str(),
+        wave_cx * s,
+        top_layout.wave_y * s,
+        wave_font * s,
+        PINK,
+    );
+    draw_centered_text(
+        timer_buf.as_str(),
+        wave_cx * s,
+        top_layout.subtitle_y * s,
+        sub_font * s,
+        LIGHTGRAY,
+    );
+
+    // Wave Event / Beacon announcement banner (cleanly spaced below top-center HUD)
     if game.banner.timer > 0.0 {
         let alpha = (game.banner.timer / 0.75).clamp(0.0, 1.0);
-        let by = if free_gap >= 110.0 {
-            64.0
-        } else {
-            lvl_bar_y + 42.0
-        };
+        let by = top_layout.banner_y;
+        let bh = top_layout.banner_h;
         let bw = (vw - sx_pad * 2.0 - 150.0).min(430.0);
         if bw > 160.0 {
             let bx = vw * 0.5 - bw * 0.5;
@@ -233,25 +381,25 @@ pub fn render_hud(game: &Game, vp: Viewport) {
                 bx * s,
                 by * s,
                 bw * s,
-                44.0 * s,
-                Color::from_rgba(6, 12, 24, (0.78 * alpha * 255.0) as u8),
+                bh * s,
+                Color::from_rgba(6, 12, 24, (0.82 * alpha * 255.0) as u8),
             );
             let mut bc = game.banner.color;
-            bc.a = 0.85 * alpha;
-            draw_rectangle_lines(bx * s, by * s, bw * s, 44.0 * s, 1.6 * s, bc);
+            bc.a = 0.88 * alpha;
+            draw_rectangle_lines(bx * s, by * s, bw * s, bh * s, 1.6 * s, bc);
             bc.a = alpha;
             draw_centered_text(
                 game.banner.title.as_str(),
                 vw * 0.5 * s,
-                (by + 19.0) * s,
-                (if compact { 14.0 } else { 16.0 }) * s,
+                top_layout.banner_title_y * s,
+                (if compact { 13.5 } else { 15.5 }) * s,
                 bc,
             );
             draw_centered_text(
                 game.banner.subtitle.as_str(),
                 vw * 0.5 * s,
-                (by + 35.0) * s,
-                (if compact { 11.5 } else { 12.5 }) * s,
+                top_layout.banner_sub_y * s,
+                (if compact { 11.0 } else { 12.0 }) * s,
                 Color::from_rgba(226, 232, 240, (alpha * 255.0) as u8),
             );
         }
@@ -337,172 +485,209 @@ pub fn render_hud(game: &Game, vp: Viewport) {
         },
     );
 
-    // Enlarged right-side Dash button with radial cooldown arc
-    let dc = dash_button_center(vp);
-    let dash_r = DASH_BUTTON_RADIUS;
-    let dash_ready = game.player.dash_cd <= 0.0;
-    let dash_col = if dash_ready {
-        CYAN
-    } else {
-        Color::from_rgba(95, 125, 165, 210)
-    };
-    let fill_col = if dash_ready {
-        Color::from_rgba(5, 217, 232, 36)
-    } else {
-        Color::from_rgba(8, 14, 28, 185)
-    };
-    draw_circle(dc.x * s, dc.y * s, dash_r * s, fill_col);
-    draw_circle_lines(
-        dc.x * s,
-        dc.y * s,
-        dash_r * s,
-        2.0 * s,
-        Color::from_rgba(70, 95, 130, 140),
-    );
-
-    if dash_ready {
-        // Single circle draw call when ready (avoids 32 segment draw calls + 64 trig ops).
-        draw_circle_lines(dc.x * s, dc.y * s, (dash_r - 2.5) * s, 4.0 * s, CYAN);
-        let pulse = (get_time() as f32 * 4.5).sin() * 2.5;
+    // Virtual Touch Controls (DASH button + Left/Right Joysticks): auto-hidden on desktop unless touch is actively used.
+    if game.touch.touch_ui_visible {
+        // Enlarged right-side Dash button with radial cooldown arc
+        let dc = dash_button_center(vp);
+        let dash_r = DASH_BUTTON_RADIUS;
+        let dash_ready = game.player.dash_cd <= 0.0;
+        let dash_col = if dash_ready {
+            CYAN
+        } else {
+            Color::from_rgba(95, 125, 165, 210)
+        };
+        let fill_col = if dash_ready {
+            Color::from_rgba(5, 217, 232, 36)
+        } else {
+            Color::from_rgba(8, 14, 28, 185)
+        };
+        draw_circle(dc.x * s, dc.y * s, dash_r * s, fill_col);
         draw_circle_lines(
             dc.x * s,
             dc.y * s,
-            (dash_r + 5.0 + pulse) * s,
-            1.5 * s,
-            Color::from_rgba(5, 217, 232, 95),
+            dash_r * s,
+            2.0 * s,
+            Color::from_rgba(70, 95, 130, 140),
         );
-    } else {
-        let progress =
-            (1.0_f32 - game.player.dash_cd / game.player.dash_max_cd.max(0.01)).clamp(0.0, 1.0);
-        if progress > 0.01 {
-            let segs = 28;
-            let max_a = progress * std::f32::consts::TAU;
-            let start_a = -std::f32::consts::FRAC_PI_2;
-            let arc_r = (dash_r - 2.5) * s;
-            let arc_col = Color::from_rgba(5, 217, 232, 220);
-            for i in 0..segs {
-                let a0 = start_a + (i as f32 / segs as f32) * max_a;
-                let a1 = start_a + ((i + 1) as f32 / segs as f32) * max_a;
-                let p0 = vec2(dc.x * s + a0.cos() * arc_r, dc.y * s + a0.sin() * arc_r);
-                let p1 = vec2(dc.x * s + a1.cos() * arc_r, dc.y * s + a1.sin() * arc_r);
-                draw_line(p0.x, p0.y, p1.x, p1.y, 3.5 * s, arc_col);
+
+        if dash_ready {
+            draw_circle_lines(dc.x * s, dc.y * s, (dash_r - 2.5) * s, 4.0 * s, CYAN);
+            let pulse = (get_time() as f32 * 4.5).sin() * 2.5;
+            draw_circle_lines(
+                dc.x * s,
+                dc.y * s,
+                (dash_r + 5.0 + pulse) * s,
+                1.5 * s,
+                Color::from_rgba(5, 217, 232, 95),
+            );
+        } else {
+            let progress =
+                (1.0_f32 - game.player.dash_cd / game.player.dash_max_cd.max(0.01)).clamp(0.0, 1.0);
+            if progress > 0.01 {
+                let segs = 28;
+                let max_a = progress * std::f32::consts::TAU;
+                let start_a = -std::f32::consts::FRAC_PI_2;
+                let arc_r = (dash_r - 2.5) * s;
+                let arc_col = Color::from_rgba(5, 217, 232, 220);
+                for i in 0..segs {
+                    let a0 = start_a + (i as f32 / segs as f32) * max_a;
+                    let a1 = start_a + ((i + 1) as f32 / segs as f32) * max_a;
+                    let p0 = vec2(dc.x * s + a0.cos() * arc_r, dc.y * s + a0.sin() * arc_r);
+                    let p1 = vec2(dc.x * s + a1.cos() * arc_r, dc.y * s + a1.sin() * arc_r);
+                    draw_line(p0.x, p0.y, p1.x, p1.y, 3.5 * s, arc_col);
+                }
             }
+        }
+
+        draw_centered_text("DASH", dc.x * s, (dc.y - 3.0) * s, 19.0 * s, dash_col);
+        if dash_ready {
+            let ready_lbl = if gp_active {
+                gp_layout.dash_label()
+            } else {
+                "READY"
+            };
+            draw_centered_text(ready_lbl, dc.x * s, (dc.y + 17.0) * s, 13.5 * s, dash_col);
+        } else {
+            let mut cd_buf = TextBuf::<16>::new();
+            let _ = write!(&mut cd_buf, "{:.1}s", game.player.dash_cd);
+            draw_centered_text(
+                cd_buf.as_str(),
+                dc.x * s,
+                (dc.y + 17.0) * s,
+                13.5 * s,
+                dash_col,
+            );
+        }
+
+        // Dynamic Left Movement Joystick (with subtle resting thumb guide)
+        let rest = left_stick_rest_center(vp);
+        if game.touch.left_stick.touch_id.is_none() {
+            let rc = rest * s;
+            let rr = 48.0 * s;
+            draw_circle(rc.x, rc.y, rr, Color::from_rgba(5, 217, 232, 14));
+            draw_circle_lines(rc.x, rc.y, rr, 2.0 * s, Color::from_rgba(5, 217, 232, 72));
+            draw_circle(rc.x, rc.y, 15.0 * s, Color::from_rgba(5, 217, 232, 48));
+            let tick = Color::from_rgba(5, 217, 232, 65);
+            draw_line(
+                rc.x - rr + 6.0 * s,
+                rc.y,
+                rc.x - rr + 14.0 * s,
+                rc.y,
+                1.5 * s,
+                tick,
+            );
+            draw_line(
+                rc.x + rr - 14.0 * s,
+                rc.y,
+                rc.x + rr - 6.0 * s,
+                rc.y,
+                1.5 * s,
+                tick,
+            );
+            draw_line(
+                rc.x,
+                rc.y - rr + 6.0 * s,
+                rc.x,
+                rc.y - rr + 14.0 * s,
+                1.5 * s,
+                tick,
+            );
+            draw_line(
+                rc.x,
+                rc.y + rr - 14.0 * s,
+                rc.x,
+                rc.y + rr - 6.0 * s,
+                1.5 * s,
+                tick,
+            );
+        } else {
+            let st = game.touch.left_stick.start * s;
+            let cur = game.touch.left_stick.cur * s;
+            draw_circle(
+                st.x,
+                st.y,
+                STICK_MAX_RADIUS * s,
+                Color::from_rgba(5, 217, 232, 24),
+            );
+            draw_circle_lines(st.x, st.y, STICK_MAX_RADIUS * s, 2.4 * s, CYAN);
+            draw_line(
+                st.x,
+                st.y,
+                cur.x,
+                cur.y,
+                2.5 * s,
+                Color::from_rgba(5, 217, 232, 130),
+            );
+            draw_circle(cur.x, cur.y, 20.0 * s, Color::from_rgba(5, 217, 232, 220));
+            draw_circle_lines(cur.x, cur.y, 20.0 * s, 2.0 * s, WHITE);
+        }
+
+        if game.touch.right_stick.touch_id.is_some() {
+            let st = game.touch.right_stick.start * s;
+            let cur = game.touch.right_stick.cur * s;
+            draw_circle(
+                st.x,
+                st.y,
+                STICK_MAX_RADIUS * s,
+                Color::from_rgba(255, 42, 109, 22),
+            );
+            draw_circle_lines(st.x, st.y, STICK_MAX_RADIUS * s, 2.4 * s, PINK);
+            draw_line(
+                st.x,
+                st.y,
+                cur.x,
+                cur.y,
+                2.5 * s,
+                Color::from_rgba(255, 42, 109, 130),
+            );
+            draw_circle(cur.x, cur.y, 20.0 * s, Color::from_rgba(255, 42, 109, 220));
         }
     }
 
-    draw_centered_text("DASH", dc.x * s, (dc.y - 3.0) * s, 19.0 * s, dash_col);
-    if dash_ready {
-        draw_centered_text("READY", dc.x * s, (dc.y + 17.0) * s, 13.5 * s, dash_col);
-    } else {
-        let mut cd_buf = TextBuf::<16>::new();
-        let _ = write!(&mut cd_buf, "{:.1}s", game.player.dash_cd);
-        draw_centered_text(
-            cd_buf.as_str(),
-            dc.x * s,
-            (dc.y + 17.0) * s,
-            13.5 * s,
-            dash_col,
+    // Brief jukebox track-change toast (golden badge when one of the 3 Rare Tracks triggers)
+    if game.track_toast_timer > 0.0 && game.settings.effective_music_gain() > 0.001 {
+        let track = game.active_track();
+        let alpha = (game.track_toast_timer / 0.7).clamp(0.0, 1.0);
+        let mut t_buf = TextBuf::<64>::new();
+        if track.rare {
+            let _ = write!(&mut t_buf, "* RARE TRACK: {} *", track.name);
+        } else {
+            let _ = write!(&mut t_buf, "MUZYKA: {}", track.name);
+        }
+        let ty = (vp.vh - if game.settings.perf_hud { 34.0 } else { 18.0 }) * s;
+        let tw = (if track.rare { 280.0 } else { 220.0 }) * s;
+        let th = 22.0 * s;
+        let tx = vp.vw * 0.5 * s - tw * 0.5;
+        let mut col = if track.rare { GOLD } else { CYAN };
+        col.a = alpha;
+        draw_rectangle(
+            tx,
+            ty - th * 0.72,
+            tw,
+            th,
+            Color::from_rgba(6, 11, 24, (185.0 * alpha) as u8),
         );
-    }
-
-    // Dynamic Left Movement Joystick (with subtle resting thumb guide)
-    let rest = left_stick_rest_center(vp);
-    if game.touch.left_stick.touch_id.is_none() {
-        let rc = rest * s;
-        let rr = 48.0 * s;
-        draw_circle(rc.x, rc.y, rr, Color::from_rgba(5, 217, 232, 14));
-        draw_circle_lines(rc.x, rc.y, rr, 2.0 * s, Color::from_rgba(5, 217, 232, 72));
-        draw_circle(rc.x, rc.y, 15.0 * s, Color::from_rgba(5, 217, 232, 48));
-        let tick = Color::from_rgba(5, 217, 232, 65);
-        draw_line(
-            rc.x - rr + 6.0 * s,
-            rc.y,
-            rc.x - rr + 14.0 * s,
-            rc.y,
-            1.5 * s,
-            tick,
-        );
-        draw_line(
-            rc.x + rr - 14.0 * s,
-            rc.y,
-            rc.x + rr - 6.0 * s,
-            rc.y,
-            1.5 * s,
-            tick,
-        );
-        draw_line(
-            rc.x,
-            rc.y - rr + 6.0 * s,
-            rc.x,
-            rc.y - rr + 14.0 * s,
-            1.5 * s,
-            tick,
-        );
-        draw_line(
-            rc.x,
-            rc.y + rr - 14.0 * s,
-            rc.x,
-            rc.y + rr - 6.0 * s,
-            1.5 * s,
-            tick,
-        );
-    } else {
-        let st = game.touch.left_stick.start * s;
-        let cur = game.touch.left_stick.cur * s;
-        draw_circle(
-            st.x,
-            st.y,
-            STICK_MAX_RADIUS * s,
-            Color::from_rgba(5, 217, 232, 24),
-        );
-        draw_circle_lines(st.x, st.y, STICK_MAX_RADIUS * s, 2.4 * s, CYAN);
-        draw_line(
-            st.x,
-            st.y,
-            cur.x,
-            cur.y,
-            2.5 * s,
-            Color::from_rgba(5, 217, 232, 130),
-        );
-        draw_circle(cur.x, cur.y, 20.0 * s, Color::from_rgba(5, 217, 232, 220));
-        draw_circle_lines(cur.x, cur.y, 20.0 * s, 2.0 * s, WHITE);
-    }
-
-    if game.touch.right_stick.touch_id.is_some() {
-        let st = game.touch.right_stick.start * s;
-        let cur = game.touch.right_stick.cur * s;
-        draw_circle(
-            st.x,
-            st.y,
-            STICK_MAX_RADIUS * s,
-            Color::from_rgba(255, 42, 109, 22),
-        );
-        draw_circle_lines(st.x, st.y, STICK_MAX_RADIUS * s, 2.4 * s, PINK);
-        draw_line(
-            st.x,
-            st.y,
-            cur.x,
-            cur.y,
-            2.5 * s,
-            Color::from_rgba(255, 42, 109, 130),
-        );
-        draw_circle(cur.x, cur.y, 20.0 * s, Color::from_rgba(255, 42, 109, 220));
+        draw_rectangle_lines(tx, ty - th * 0.72, tw, th, 1.4 * s, col);
+        draw_centered_text(t_buf.as_str(), vp.vw * 0.5 * s, ty, 12.5 * s, col);
     }
 
     // Optional zero-alloc live performance diagnostics strip
     if game.settings.perf_hud {
         let snap = game.metrics.snapshot();
-        let fps = if snap.avg_ms > 0.01 {
-            1000.0 / snap.avg_ms
+        let fps = if snap.display_fps > 0 {
+            snap.display_fps
+        } else if snap.avg_ms > 0.01 {
+            (1000.0 / snap.avg_ms).round() as u32
         } else {
-            0.0
+            0
         };
-        let mut perf_buf = TextBuf::<80>::new();
+        let mut perf_buf = TextBuf::<96>::new();
         let _ = write!(
             &mut perf_buf,
-            "{:.0} FPS | {:.1}ms (pk {:.1}) | E:{} B:{} P:{}",
+            "{} FPS | {:.1}ms (sim {:.2}ms, pk {:.1}) | E:{} B:{} P:{}",
             fps,
             snap.avg_ms,
+            snap.sim_avg_ms,
             snap.max_ms,
             snap.enemies,
             snap.bullets + snap.e_bullets,

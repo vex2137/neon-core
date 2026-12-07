@@ -7,6 +7,7 @@
 use macroquad::math::Vec2;
 
 pub const CELL_SIZE: f32 = 128.0;
+const INV_CELL_SIZE: f32 = 1.0 / CELL_SIZE;
 pub const GRID_DIM: usize = 48;
 pub const GRID_HALF: i32 = 24;
 pub const GRID_CELLS: usize = GRID_DIM * GRID_DIM;
@@ -16,13 +17,14 @@ pub fn cell_coord(v: f32) -> usize {
     if !v.is_finite() {
         return GRID_HALF as usize;
     }
-    let c = (v / CELL_SIZE).floor() as i32 + GRID_HALF;
+    let c = (v * INV_CELL_SIZE).floor() as i32 + GRID_HALF;
     c.clamp(0, (GRID_DIM - 1) as i32) as usize
 }
 
 pub struct SpatialGrid {
     cell_head: Vec<i32>,
     next: Vec<i32>,
+    dirty_cells: Vec<u16>,
     occupied_cells: usize,
     indexed_count: usize,
 }
@@ -32,17 +34,22 @@ impl SpatialGrid {
         Self {
             cell_head: vec![-1; GRID_CELLS],
             next: vec![-1; max_entities],
+            dirty_cells: Vec::with_capacity(GRID_CELLS.min(max_entities.max(64))),
             occupied_cells: 0,
             indexed_count: 0,
         }
     }
 
     /// Rebuilds the grid in-place from an iterator of `(index, alive, pos)`.
+    /// Only clears previously occupied cells via `dirty_cells` to avoid scanning all 2,304 cells.
     pub fn rebuild<I>(&mut self, items: I)
     where
         I: IntoIterator<Item = (usize, bool, Vec2)>,
     {
-        self.cell_head.fill(-1);
+        for &cell in &self.dirty_cells {
+            self.cell_head[cell as usize] = -1;
+        }
+        self.dirty_cells.clear();
         self.occupied_cells = 0;
         self.indexed_count = 0;
 
@@ -53,10 +60,12 @@ impl SpatialGrid {
             let cx = cell_coord(pos.x);
             let cy = cell_coord(pos.y);
             let cell = cy * GRID_DIM + cx;
-            if self.cell_head[cell] == -1 {
+            let head = self.cell_head[cell];
+            if head == -1 {
+                self.dirty_cells.push(cell as u16);
                 self.occupied_cells += 1;
             }
-            self.next[i] = self.cell_head[cell];
+            self.next[i] = head;
             self.cell_head[cell] = i as i32;
             self.indexed_count += 1;
         }

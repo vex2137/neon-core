@@ -3,6 +3,9 @@
 use macroquad::color::Color;
 use macroquad::math::Vec2;
 
+/// Protective shield aura radius projected by `EnemyKind::Warden` units.
+pub const WARDEN_AURA_RADIUS: f32 = 165.0;
+
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnemyKind {
@@ -13,6 +16,7 @@ pub enum EnemyKind {
     Sniper = 4,
     Bomber = 5,
     Vortex = 6,
+    Warden = 7,
 }
 
 impl EnemyKind {
@@ -26,6 +30,8 @@ impl EnemyKind {
             3 => EnemyKind::Boss,
             4 => EnemyKind::Sniper,
             5 => EnemyKind::Bomber,
+            6 => EnemyKind::Vortex,
+            7 => EnemyKind::Warden,
             _ => EnemyKind::Vortex,
         }
     }
@@ -45,6 +51,7 @@ impl EnemyKind {
             EnemyKind::Sniper => Color::from_rgba(255, 58, 92, 255),
             EnemyKind::Bomber => Color::from_rgba(170, 255, 45, 255),
             EnemyKind::Vortex => Color::from_rgba(125, 110, 255, 255),
+            EnemyKind::Warden => Color::from_rgba(0, 235, 195, 255),
             EnemyKind::Swarmer => Color::from_rgba(255, 42, 109, 255),
         }
     }
@@ -55,7 +62,7 @@ impl EnemyKind {
             EnemyKind::Swarmer => 3,
             EnemyKind::Dasher | EnemyKind::Bomber => 4,
             EnemyKind::Sniper => 5,
-            EnemyKind::Tank => 6,
+            EnemyKind::Tank | EnemyKind::Warden => 6,
             EnemyKind::Vortex => 7,
             EnemyKind::Boss => 8,
         }

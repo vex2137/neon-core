@@ -67,6 +67,14 @@ pub fn update_primary_weapon(
     sounds.play_shoot_throttled(sfx_gain);
 
     let spread = player.bullet_spread;
+    let evolved = player.has_evolution(super::stats::EVO_HYPER_PLASMA);
+    let shot_spd = if player.bullet_bounces > 0 {
+        900.0
+    } else if evolved {
+        840.0
+    } else {
+        760.0
+    };
     let shot_dmg = if player.overdrive_timer > 0.0 {
         player.bullet_dmg * (1.0 + overdrive_lvl as f32 * 0.12)
     } else {
@@ -82,10 +90,16 @@ pub fn update_primary_weapon(
         let dir = Vec2::from_angle(a);
         bullets.push(Bullet {
             pos: player.pos + dir * 18.0,
-            vel: dir * 760.0,
+            vel: dir * shot_spd,
             dmg: shot_dmg,
-            life: 1.15,
+            life: if player.bullet_bounces > 0 {
+                1.35
+            } else {
+                1.15
+            },
             pierce: player.bullet_pierce,
+            bounces: player.bullet_bounces,
+            evolved,
         });
     }
 }

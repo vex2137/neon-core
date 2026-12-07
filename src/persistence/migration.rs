@@ -2,6 +2,7 @@
 //! from legacy v1 comma-separated formats (5, 11, or 21 fields).
 
 use super::save::MetaSave;
+use crate::game::state::{snap_render_scale, GraphicsQuality, PathTracingMode};
 
 pub const SAVE_HEADER_V2: &str = "NEON_CORE_SAVE_V2";
 
@@ -52,15 +53,26 @@ prestige_lvl={}\n\
 selected_ship={}\n\
 unlocked_ships_mask={}\n\
 difficulty={}\n\
+selected_scenario={}\n\
 best_wave={}\n\
+best_stage={}\n\
 best_kills={}\n\
+scenario_best_0={}\n\
+scenario_best_1={}\n\
+scenario_best_2={}\n\
+scenario_best_3={}\n\
+scenario_best_4={}\n\
 set_sound={}\n\
 set_master_vol={}\n\
 set_sfx_vol={}\n\
+set_music_vol={}\n\
 set_shake={}\n\
 set_hit_stop={}\n\
 set_dmg_nums={}\n\
 set_high_particles={}\n\
+set_graphics_quality={}\n\
+set_path_tracing={}\n\
+set_render_scale={}\n\
 set_fixed_stick={}\n\
 set_auto_aim={}\n\
 set_auto_fire={}\n\
@@ -86,15 +98,26 @@ set_perf_hud={}\n",
         save.selected_ship,
         save.unlocked_ships_mask,
         save.difficulty,
+        save.selected_scenario,
         save.best_wave,
+        save.best_stage,
         save.best_kills,
+        save.scenario_best_wave[0],
+        save.scenario_best_wave[1],
+        save.scenario_best_wave[2],
+        save.scenario_best_wave[3],
+        save.scenario_best_wave[4],
         u32::from(st.sound),
         st.master_volume,
         st.sfx_volume,
+        st.music_volume,
         st.shake_intensity,
         u32::from(st.hit_stop),
         u32::from(st.dmg_nums),
         u32::from(st.high_particles),
+        st.graphics_quality.as_u8(),
+        st.path_tracing.as_u8(),
+        st.render_scale,
         u32::from(st.fixed_stick),
         u32::from(st.auto_aim),
         u32::from(st.auto_fire),
@@ -129,6 +152,8 @@ fn parse_v2(raw: &str) -> Result<MetaSave, ParseError> {
     let mut body = String::with_capacity(raw.len());
     let mut found_checksum: Option<u64> = None;
     let mut parsed_keys = 0_usize;
+    let mut saw_graphics_quality = false;
+    let mut saw_path_tracing = false;
 
     for line in raw.lines().skip(1) {
         let l = line.trim();
@@ -151,7 +176,25 @@ fn parse_v2(raw: &str) -> Result<MetaSave, ParseError> {
         body.push_str(val);
         body.push('\n');
 
-        let num: u32 = val.parse().map_err(|_| ParseError::CorruptChecksum)?;
+        let num: u32 = if key == "set_music_vol" {
+            if let Ok(int_v) = val.parse::<u32>() {
+                int_v.min(100)
+            } else if let Ok(flt_v) = val.parse::<f32>() {
+                if flt_v.is_finite() {
+                    if flt_v <= 1.0 {
+                        (flt_v.clamp(0.0, 1.0) * 100.0).round() as u32
+                    } else {
+                        flt_v.clamp(0.0, 100.0).round() as u32
+                    }
+                } else {
+                    return Err(ParseError::CorruptChecksum);
+                }
+            } else {
+                return Err(ParseError::CorruptChecksum);
+            }
+        } else {
+            val.parse().map_err(|_| ParseError::CorruptChecksum)?
+        };
         parsed_keys += 1;
         match key {
             "shards" => save.shards = num,
@@ -173,15 +216,34 @@ fn parse_v2(raw: &str) -> Result<MetaSave, ParseError> {
             "selected_ship" => save.selected_ship = num,
             "unlocked_ships_mask" => save.unlocked_ships_mask = num,
             "difficulty" => save.difficulty = num,
+            "selected_scenario" => save.selected_scenario = num,
             "best_wave" => save.best_wave = num,
+            "best_stage" => save.best_stage = num,
             "best_kills" => save.best_kills = num,
+            "scenario_best_0" => save.scenario_best_wave[0] = num,
+            "scenario_best_1" => save.scenario_best_wave[1] = num,
+            "scenario_best_2" => save.scenario_best_wave[2] = num,
+            "scenario_best_3" => save.scenario_best_wave[3] = num,
+            "scenario_best_4" => save.scenario_best_wave[4] = num,
             "set_sound" => save.settings.sound = num != 0,
             "set_master_vol" => save.settings.master_volume = num.min(100) as u8,
             "set_sfx_vol" => save.settings.sfx_volume = num.min(100) as u8,
+            "set_music_vol" => save.settings.music_volume = num.min(100) as u8,
             "set_shake" => save.settings.shake_intensity = num.min(100) as u8,
             "set_hit_stop" => save.settings.hit_stop = num != 0,
             "set_dmg_nums" => save.settings.dmg_nums = num != 0,
             "set_high_particles" => save.settings.high_particles = num != 0,
+            "set_graphics_quality" => {
+                save.settings.graphics_quality = GraphicsQuality::from_u8(num.min(4) as u8);
+                saw_graphics_quality = true;
+            }
+            "set_path_tracing" => {
+                save.settings.path_tracing = PathTracingMode::from_u8(num.min(2) as u8);
+                saw_path_tracing = true;
+            }
+            "set_render_scale" => {
+                save.settings.render_scale = snap_render_scale(num.min(400) as u16);
+            }
             "set_fixed_stick" => save.settings.fixed_stick = num != 0,
             "set_auto_aim" => save.settings.auto_aim = num != 0,
             "set_auto_fire" => save.settings.auto_fire = num != 0,
@@ -192,6 +254,13 @@ fn parse_v2(raw: &str) -> Result<MetaSave, ParseError> {
                 // Unknown optional fields from future versions are safely ignored.
             }
         }
+    }
+
+    if !saw_graphics_quality && !save.settings.high_particles {
+        save.settings.graphics_quality = GraphicsQuality::Low;
+    }
+    if !saw_path_tracing && save.settings.graphics_quality == GraphicsQuality::Max {
+        save.settings.path_tracing = PathTracingMode::Full;
     }
 
     if parsed_keys == 0 {
@@ -285,8 +354,11 @@ mod tests {
             selected_ship: 2,
             unlocked_ships_mask: 0b0111,
             difficulty: 2,
+            selected_scenario: 1,
             best_wave: 24,
+            best_stage: 5,
             best_kills: 1850,
+            scenario_best_wave: [24, 15, 0, 9, 0],
             settings: crate::game::state::Settings::default(),
         };
         let encoded = serialize_v2(&original);

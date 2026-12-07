@@ -11,7 +11,7 @@ use crate::game::config::{
     MAX_BULLETS, MAX_EBULLETS, MAX_ENEMIES, MAX_GEMS, MAX_HAZARDS, MAX_MINES,
 };
 use crate::player::{PlayerState, SHIPS};
-use crate::progression::{Gem, WaveEvent, DIFFICULTIES};
+use crate::progression::{stage_number_for_wave, Gem, WaveEvent, DIFFICULTIES, SCENARIOS, STAGES};
 use crate::world::{clamp_to_arena, BeaconObjective, HazardZone};
 use macroquad::math::vec2;
 #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -35,9 +35,13 @@ pub struct RunSummary {
 pub struct RunSnapshot {
     pub ship_id: u32,
     pub difficulty: u32,
+    pub scenario_id: u32,
+    pub stage_level: u32,
     pub wave: u32,
     pub wave_timer: f32,
     pub wave_event: WaveEvent,
+    pub endless_mode: bool,
+    pub endless_loop: u32,
     pub rng_state: u64,
 
     pub xp: f32,
@@ -87,11 +91,21 @@ impl RunSnapshot {
     pub fn validated(mut self) -> Self {
         self.ship_id = self.ship_id.min((SHIPS.len() - 1) as u32);
         self.difficulty = self.difficulty.min((DIFFICULTIES.len() - 1) as u32);
+        self.scenario_id = self.scenario_id.min((SCENARIOS.len() - 1) as u32);
         self.wave = self.wave.max(1);
+        self.stage_level = if self.stage_level == 0 {
+            stage_number_for_wave(self.wave)
+        } else {
+            self.stage_level.clamp(1, STAGES.len() as u32)
+        };
         self.wave_timer = sanitize_f32(self.wave_timer, 0.0, 0.0, 60.0);
         self.xp = sanitize_f32(self.xp, 0.0, 0.0, 1e9);
-        self.next_xp = sanitize_f32(self.next_xp, 25.0, 10.0, 1e9);
         self.level = self.level.max(1);
+        let default_next = crate::progression::xp_threshold_for_level(self.level);
+        self.next_xp = sanitize_f32(self.next_xp, default_next, 10.0, 1e9);
+        if !self.endless_mode {
+            self.endless_loop = 0;
+        }
         self.combo_timer = sanitize_f32(self.combo_timer, 0.0, 0.0, 10.0);
         self.spawn_accum = sanitize_f32(self.spawn_accum, 0.0, 0.0, 20.0);
         self.hazard_spawn_timer = sanitize_f32(self.hazard_spawn_timer, 3.0, 0.0, 30.0);
@@ -128,6 +142,14 @@ impl RunSnapshot {
         self.player.tesla_lvl = self.player.tesla_lvl.clamp(0, 20);
         self.player.nova_lvl = self.player.nova_lvl.clamp(0, 20);
         self.player.overdrive_timer = sanitize_f32(self.player.overdrive_timer, 0.0, 0.0, 60.0);
+        self.player.overdrive_charge = sanitize_f32(self.player.overdrive_charge, 0.0, 0.0, 100.0);
+        self.player.manual_emp_cd = sanitize_f32(self.player.manual_emp_cd, 0.0, 0.0, 30.0);
+        self.player.bullet_bounces = self.player.bullet_bounces.min(4);
+        self.player.shield_regen_mult = sanitize_f32(self.player.shield_regen_mult, 1.0, 0.5, 4.0);
+        self.player.evolutions_mask &= 0b111;
+        for lv in &mut self.player.upgrade_lvls {
+            *lv = (*lv).min(20);
+        }
 
         self.beacon.pos = clamp_to_arena(self.beacon.pos, 100.0);
         self.beacon.radius = sanitize_f32(self.beacon.radius, 82.0, 20.0, 300.0);
@@ -285,9 +307,13 @@ pub fn serialize_run_v1(snap: &RunSnapshot) -> String {
 
     let _ = writeln!(body, "ship_id={}", snap.ship_id);
     let _ = writeln!(body, "difficulty={}", snap.difficulty);
+    let _ = writeln!(body, "scenario_id={}", snap.scenario_id);
+    let _ = writeln!(body, "stage_level={}", snap.stage_level);
     let _ = writeln!(body, "wave={}", snap.wave);
     let _ = writeln!(body, "wave_timer={}", snap.wave_timer);
     let _ = writeln!(body, "wave_event={}", snap.wave_event.as_u8());
+    let _ = writeln!(body, "endless_mode={}", u8::from(snap.endless_mode));
+    let _ = writeln!(body, "endless_loop={}", snap.endless_loop);
     let _ = writeln!(body, "rng_state={}", snap.rng_state);
     let _ = writeln!(body, "xp={}", snap.xp);
     let _ = writeln!(body, "next_xp={}", snap.next_xp);
@@ -356,6 +382,27 @@ pub fn serialize_run_v1(snap: &RunSnapshot) -> String {
         p.nova_timer,
         p.overdrive_timer
     );
+    let _ = writeln!(
+        body,
+        "p_v3={},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+        p.overdrive_charge,
+        p.manual_emp_cd,
+        p.bullet_bounces,
+        p.shield_regen_mult,
+        p.evolutions_mask,
+        p.upgrade_lvls[0],
+        p.upgrade_lvls[1],
+        p.upgrade_lvls[2],
+        p.upgrade_lvls[3],
+        p.upgrade_lvls[4],
+        p.upgrade_lvls[5],
+        p.upgrade_lvls[6],
+        p.upgrade_lvls[7],
+        p.upgrade_lvls[8],
+        p.upgrade_lvls[9],
+        p.upgrade_lvls[10],
+        p.upgrade_lvls[11]
+    );
 
     for e in snap.enemies.iter().filter(|e| e.alive).take(MAX_ENEMIES) {
         let _ = writeln!(
@@ -403,8 +450,16 @@ pub fn serialize_run_v1(snap: &RunSnapshot) -> String {
     for bl in snap.bullets.iter().take(MAX_BULLETS) {
         let _ = writeln!(
             body,
-            "bullet={},{},{},{},{},{},{}",
-            bl.pos.x, bl.pos.y, bl.vel.x, bl.vel.y, bl.dmg, bl.life, bl.pierce
+            "bullet={},{},{},{},{},{},{},{},{}",
+            bl.pos.x,
+            bl.pos.y,
+            bl.vel.x,
+            bl.vel.y,
+            bl.dmg,
+            bl.life,
+            bl.pierce,
+            bl.bounces,
+            u8::from(bl.evolved)
         );
     }
 
@@ -428,12 +483,16 @@ pub fn parse_run_v1(raw: &str) -> Result<RunSnapshot, RunParseError> {
     let mut snap = RunSnapshot {
         ship_id: 0,
         difficulty: 0,
+        scenario_id: 0,
+        stage_level: 0,
         wave: 1,
         wave_timer: 0.0,
         wave_event: WaveEvent::Normal,
+        endless_mode: false,
+        endless_loop: 0,
         rng_state: 0x9E37_79B9_7F4A_7C15,
         xp: 0.0,
-        next_xp: 25.0,
+        next_xp: crate::progression::INITIAL_LEVEL_XP,
         level: 1,
         combo: 0,
         combo_timer: 0.0,
@@ -481,9 +540,13 @@ pub fn parse_run_v1(raw: &str) -> Result<RunSnapshot, RunParseError> {
         match key {
             "ship_id" => snap.ship_id = parse_u32(val)?,
             "difficulty" => snap.difficulty = parse_u32(val)?,
+            "scenario_id" => snap.scenario_id = parse_u32(val)?,
+            "stage_level" => snap.stage_level = parse_u32(val)?,
             "wave" => snap.wave = parse_u32(val)?,
             "wave_timer" => snap.wave_timer = parse_f32_finite(val)?,
             "wave_event" => snap.wave_event = WaveEvent::from_u8(parse_u8(val)?),
+            "endless_mode" => snap.endless_mode = parse_u8(val)? != 0,
+            "endless_loop" => snap.endless_loop = parse_u32(val)?,
             "rng_state" => snap.rng_state = parse_u64(val)?,
             "xp" => snap.xp = parse_f32_finite(val)?,
             "next_xp" => snap.next_xp = parse_f32_finite(val)?,
@@ -556,6 +619,17 @@ pub fn parse_run_v1(raw: &str) -> Result<RunSnapshot, RunParseError> {
                 snap.player.nova_lvl = parse_i32(f[5])?;
                 snap.player.nova_timer = parse_f32_finite(f[6])?;
                 snap.player.overdrive_timer = parse_f32_finite(f[7])?;
+            }
+            "p_v3" => {
+                let f = split_exact::<17>(val)?;
+                snap.player.overdrive_charge = parse_f32_finite(f[0])?;
+                snap.player.manual_emp_cd = parse_f32_finite(f[1])?;
+                snap.player.bullet_bounces = parse_u8(f[2])?;
+                snap.player.shield_regen_mult = parse_f32_finite(f[3])?;
+                snap.player.evolutions_mask = parse_u8(f[4])?;
+                for i in 0..12 {
+                    snap.player.upgrade_lvls[i] = parse_u8(f[5 + i])?;
+                }
             }
             "enemy" => {
                 if snap.enemies.len() < MAX_ENEMIES {
@@ -636,13 +710,32 @@ pub fn parse_run_v1(raw: &str) -> Result<RunSnapshot, RunParseError> {
                 }
             }
             "bullet" if snap.bullets.len() < MAX_BULLETS => {
-                let f = split_exact::<7>(val)?;
+                let mut parts = [""; 9];
+                let mut count = 0_usize;
+                for part in val.split(',') {
+                    if count >= 9 {
+                        return Err(RunParseError::InvalidValue);
+                    }
+                    parts[count] = part.trim();
+                    count += 1;
+                }
+                if count != 7 && count != 9 {
+                    return Err(RunParseError::InvalidValue);
+                }
+                let bounces = if count == 9 { parse_u8(parts[7])? } else { 0 };
+                let evolved = if count == 9 {
+                    parse_u8(parts[8])? != 0
+                } else {
+                    false
+                };
                 snap.bullets.push(Bullet {
-                    pos: vec2(parse_f32_finite(f[0])?, parse_f32_finite(f[1])?),
-                    vel: vec2(parse_f32_finite(f[2])?, parse_f32_finite(f[3])?),
-                    dmg: parse_f32_finite(f[4])?.clamp(0.1, 1e6),
-                    life: parse_f32_finite(f[5])?.clamp(0.01, 10.0),
-                    pierce: parse_i32(f[6])?.clamp(1, 24),
+                    pos: vec2(parse_f32_finite(parts[0])?, parse_f32_finite(parts[1])?),
+                    vel: vec2(parse_f32_finite(parts[2])?, parse_f32_finite(parts[3])?),
+                    dmg: parse_f32_finite(parts[4])?.clamp(0.1, 1e6),
+                    life: parse_f32_finite(parts[5])?.clamp(0.01, 10.0),
+                    pierce: parse_i32(parts[6])?.clamp(1, 24),
+                    bounces,
+                    evolved,
                 });
             }
             _ => {

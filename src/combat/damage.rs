@@ -92,6 +92,7 @@ pub fn apply_player_damage(player: &mut PlayerState, amount: f32) -> PlayerDamag
 pub fn roll_kill_reward(kind: EnemyKind, elite: bool, rng: &mut GameRng) -> KillReward {
     let mut shard: u32 = match kind {
         EnemyKind::Boss => 14,
+        EnemyKind::Warden => 6,
         EnemyKind::Vortex => 5,
         EnemyKind::Tank | EnemyKind::Sniper | EnemyKind::Bomber => 3,
         EnemyKind::Swarmer | EnemyKind::Dasher => {
@@ -104,6 +105,7 @@ pub fn roll_kill_reward(kind: EnemyKind, elite: bool, rng: &mut GameRng) -> Kill
     };
     let mut xp: f32 = match kind {
         EnemyKind::Boss => 55.0_f32,
+        EnemyKind::Warden => 30.0_f32,
         EnemyKind::Vortex => 24.0_f32,
         EnemyKind::Tank => 16.0_f32,
         EnemyKind::Sniper | EnemyKind::Bomber => 14.0_f32,

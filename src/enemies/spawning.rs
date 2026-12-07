@@ -2,19 +2,13 @@
 
 use super::types::{Enemy, EnemyKind};
 use crate::game::config::{Viewport, ARENA_RADIUS};
-use crate::progression::{DifficultySpec, WaveEvent};
+use crate::progression::{DifficultySpec, ScenarioSpec, WaveEvent};
 use crate::rng::GameRng;
 use macroquad::math::Vec2;
 
 #[inline]
 pub fn hp_scale_for_wave(wave: u32, diff: DifficultySpec) -> f32 {
-    let linear = (wave.saturating_sub(1)) as f32 * 0.30;
-    let endgame = if wave > 4 {
-        ((wave - 4) as f32).powf(1.5) * 0.26
-    } else {
-        0.0
-    };
-    (1.0 + linear + endgame) * diff.hp_mult
+    crate::progression::wave_hp_scale(wave, diff)
 }
 
 #[inline]
@@ -36,7 +30,9 @@ pub fn roll_wave_enemy_kind(wave: u32, event: WaveEvent, rng: &mut GameRng) -> E
     let r = rng.next_f32();
     match event {
         WaveEvent::Sniper => {
-            if r > 0.72 {
+            if wave >= 6 && r > 0.88 {
+                EnemyKind::Warden
+            } else if r > 0.72 {
                 if wave >= 5 {
                     EnemyKind::Vortex
                 } else {
@@ -51,7 +47,9 @@ pub fn roll_wave_enemy_kind(wave: u32, event: WaveEvent, rng: &mut GameRng) -> E
             }
         }
         WaveEvent::Bomber => {
-            if r > 0.56 {
+            if wave >= 6 && r > 0.90 {
+                EnemyKind::Warden
+            } else if r > 0.56 {
                 EnemyKind::Bomber
             } else if r > 0.34 {
                 EnemyKind::Dasher
@@ -62,7 +60,9 @@ pub fn roll_wave_enemy_kind(wave: u32, event: WaveEvent, rng: &mut GameRng) -> E
             }
         }
         WaveEvent::Swarm => {
-            if r > 0.75 {
+            if wave >= 6 && r > 0.92 {
+                EnemyKind::Warden
+            } else if r > 0.75 {
                 EnemyKind::Dasher
             } else if r > 0.65 && wave >= 4 {
                 EnemyKind::Bomber
@@ -71,13 +71,15 @@ pub fn roll_wave_enemy_kind(wave: u32, event: WaveEvent, rng: &mut GameRng) -> E
             }
         }
         _ => {
-            if wave >= 5 && r > 0.88 {
+            if wave >= 6 && r > 0.90 {
+                EnemyKind::Warden
+            } else if wave >= 5 && r > 0.82 {
                 EnemyKind::Vortex
-            } else if wave >= 4 && r > 0.74 {
+            } else if wave >= 4 && r > 0.70 {
                 EnemyKind::Bomber
-            } else if wave >= 3 && r > 0.62 {
+            } else if wave >= 3 && r > 0.60 {
                 EnemyKind::Sniper
-            } else if wave >= 3 && r > 0.56 {
+            } else if wave >= 3 && r > 0.54 {
                 EnemyKind::Tank
             } else if wave >= 2 && r > 0.38 {
                 EnemyKind::Dasher
@@ -86,6 +88,58 @@ pub fn roll_wave_enemy_kind(wave: u32, event: WaveEvent, rng: &mut GameRng) -> E
             }
         }
     }
+}
+
+/// Picks an enemy archetype factoring in active Stage theme and Scenario mutator.
+pub fn roll_wave_enemy_kind_themed(
+    wave: u32,
+    stage_level: u32,
+    event: WaveEvent,
+    scenario: ScenarioSpec,
+    rng: &mut GameRng,
+) -> EnemyKind {
+    // Scenario 4 ("TWIERDZA OBLEZONA"): heavy Warden & Bomber pressure
+    if scenario.heavy_warden_bomber {
+        let r = rng.next_f32();
+        if wave >= 3 && r > 0.80 {
+            return EnemyKind::Warden;
+        }
+        if r > 0.50 {
+            return EnemyKind::Bomber;
+        }
+    }
+    // Stage-themed enemy composition bias (Levels 2–5)
+    let bias = rng.next_f32();
+    if bias < 0.24 {
+        match stage_level {
+            2 if wave >= 4 => return EnemyKind::Bomber, // PAS ASTEROIDOW
+            3 if wave >= 6 => {
+                return if bias < 0.10 {
+                    EnemyKind::Warden
+                } else {
+                    EnemyKind::Sniper
+                }
+            }
+            4 if wave >= 6 => {
+                return if bias < 0.12 {
+                    EnemyKind::Vortex
+                } else {
+                    EnemyKind::Tank
+                }
+            }
+            5 if wave >= 6 => {
+                return if bias < 0.09 {
+                    EnemyKind::Warden
+                } else if bias < 0.17 {
+                    EnemyKind::Vortex
+                } else {
+                    EnemyKind::Sniper
+                };
+            }
+            _ => {}
+        }
+    }
+    roll_wave_enemy_kind(wave, event, rng)
 }
 
 /// Computes a clamped spawn point just outside the player's visible virtual viewport.
@@ -133,6 +187,12 @@ pub fn create_enemy(
             92.0 * spd_scale,
             19.0,
             rng.range_f32(1.1, 1.8),
+        ),
+        EnemyKind::Warden => (
+            140.0 * hp_scale,
+            84.0 * spd_scale,
+            21.0,
+            rng.range_f32(2.6, 3.8),
         ),
     };
 

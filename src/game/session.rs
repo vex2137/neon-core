@@ -1,13 +1,16 @@
 //! Run lifecycle transitions: starting runs, mid-run save/resume, pausing, wave transitions, and finishing runs.
 
-use super::config::{Viewport, ARENA_RADIUS, DEMO_MAX_WAVE};
+use super::config::{Viewport, ARENA_RADIUS};
 use super::state::ScreenState;
 use super::Game;
 use crate::effects::TextBuf;
 use crate::enemies::EnemyKind;
+use crate::input::HapticEvent;
 use crate::persistence::{RunSnapshot, RunSummary};
 use crate::progression::{
-    boss_count_for_wave, event_for_wave, next_level_xp, roll_three_upgrades, WaveEvent,
+    boss_count_for_wave, event_for_wave, final_campaign_wave, next_level_xp,
+    roll_three_upgrades_for_player, stage_by_level, stage_number_for_wave, WaveEvent,
+    INITIAL_LEVEL_XP, WAVES_PER_STAGE,
 };
 use crate::rng::GameRng;
 use crate::world::clamp_to_arena;
@@ -25,6 +28,7 @@ impl Game {
         self.hazards.clear();
         self.mines.clear();
         self.enemies.clear();
+        self.enemy_shielded.clear();
         self.enemies_dirty = false;
         self.gems.clear();
         self.effects.clear();
@@ -33,17 +37,30 @@ impl Game {
 
         let diff = self.difficulty();
         let ship = self.selected_ship();
+        let scenario = self.scenario();
         self.player = crate::player::PlayerState::from_meta(&self.meta, diff);
+        self.player.apply_scenario(scenario);
 
         self.wave = 1;
+        self.stage_level = 1;
+        self.pending_stage_level = 1;
         self.wave_timer = 0.0;
         self.wave_event = WaveEvent::Normal;
+        self.endless_mode = false;
+        self.endless_loop = 0;
 
+        let stage1 = stage_by_level(1);
         let mut title = TextBuf::<64>::new();
-        let _ = write!(&mut title, "FALA 1 - {} [{}]", ship.name, diff.name);
+        let _ = write!(
+            &mut title,
+            "POZIOM 1: {} - {}",
+            stage1.name, ship.short_name
+        );
         let mut sub = TextBuf::<80>::new();
-        if diff.id == 0 {
-            sub.push_str("ZBIERAJ PRZEKAZNIKI I UNIKAJ OGNIA");
+        if scenario.id > 0 {
+            let _ = write!(&mut sub, "SCENARIUSZ: {} [{}]", scenario.name, diff.name);
+        } else if diff.id == 0 {
+            sub.push_str(stage1.subtitle);
         } else {
             let _ = write!(
                 &mut sub,
@@ -52,7 +69,7 @@ impl Game {
             );
         }
         self.banner
-            .show(title.as_str(), sub.as_str(), 3.2, diff.color());
+            .show(title.as_str(), sub.as_str(), 3.4, stage1.grid_color(255));
 
         self.hazard_spawn_timer = if diff.id == 2 { 3.2 } else { 5.0 };
         self.beacon_spawn_timer = 14.0;
@@ -62,7 +79,7 @@ impl Game {
         self.spawn_accum = 0.0;
         self.level = 1;
         self.xp = 0.0;
-        self.next_xp = 25.0;
+        self.next_xp = INITIAL_LEVEL_XP;
         self.run_shards = 0;
         self.kills = 0;
         self.is_new_record = false;
@@ -70,9 +87,10 @@ impl Game {
         self.shard_popup_accum = 0;
         self.pickup_popup_timer = 0.0;
 
-        for _ in 0..(8 + diff.id * 2) {
+        for _ in 0..(6 + diff.id * 2) {
             self.spawn_enemy(EnemyKind::Swarmer, vp);
         }
+        self.rotate_music_track(crate::audio::MusicTrack::Combat, true);
         self.state = ScreenState::Playing;
     }
 
@@ -81,9 +99,13 @@ impl Game {
         RunSnapshot {
             ship_id: self.meta.selected_ship,
             difficulty: self.meta.difficulty,
+            scenario_id: self.meta.selected_scenario,
+            stage_level: self.stage_level,
             wave: self.wave,
             wave_timer: self.wave_timer,
             wave_event: self.wave_event,
+            endless_mode: self.endless_mode,
+            endless_loop: self.endless_loop,
             rng_state: self.rng.state(),
             xp: self.xp,
             next_xp: self.next_xp,
@@ -111,9 +133,14 @@ impl Game {
         let snap = snap.validated();
         self.meta.selected_ship = snap.ship_id;
         self.meta.difficulty = snap.difficulty;
+        self.meta.selected_scenario = snap.scenario_id;
         self.wave = snap.wave;
+        self.stage_level = snap.stage_level;
+        self.pending_stage_level = snap.stage_level;
         self.wave_timer = snap.wave_timer;
         self.wave_event = snap.wave_event;
+        self.endless_mode = snap.endless_mode;
+        self.endless_loop = snap.endless_loop;
         self.rng = GameRng::seeded(snap.rng_state);
         self.xp = snap.xp;
         self.next_xp = snap.next_xp;
@@ -128,6 +155,7 @@ impl Game {
         self.beacon = snap.beacon;
         self.player = snap.player;
         self.enemies = snap.enemies;
+        self.enemy_shielded.clear();
         self.enemies_dirty = false;
         self.bullets = snap.bullets;
         self.e_bullets = snap.e_bullets;
@@ -206,6 +234,9 @@ impl Game {
     pub fn commit_settings(&mut self) {
         self.settings = self.settings.validated();
         self.effects.set_particle_cap(self.settings.particle_cap());
+        if !self.settings.vibration {
+            self.gamepad.stop_rumble();
+        }
         self.meta.settings = self.settings;
         if self.persist_saves {
             self.meta.save();
@@ -215,6 +246,7 @@ impl Game {
     pub fn pause_run(&mut self) {
         if self.state == ScreenState::Playing {
             self.touch.clear();
+            self.gamepad.stop_rumble();
             self.save_active_run();
             self.ui_focus.pause_idx = 0;
             self.state = ScreenState::Paused;
@@ -228,19 +260,100 @@ impl Game {
 
     pub fn roll_levelup(&mut self) {
         self.touch.clear();
-        self.level_choices = roll_three_upgrades(&mut self.rng);
+        self.level_choices = roll_three_upgrades_for_player(
+            &self.player.upgrade_lvls,
+            self.player.evolutions_mask,
+            &mut self.rng,
+        );
         self.ui_focus.levelup_idx = 0;
         self.state = ScreenState::LevelUp;
     }
 
     pub fn apply_upgrade(&mut self, id: u8) {
         self.player.apply_upgrade(id);
+        if id >= 12 {
+            let gold = Color::from_rgba(249, 200, 14, 255);
+            self.effects
+                .spawn_shockwave(self.player.pos, 240.0, gold, 0.45);
+            self.effects.spawn_text(
+                self.player.pos + vec2(0.0, -32.0),
+                TextBuf::from_str_trunc("EWOLUCJA ODBLOKOWANA!"),
+                gold,
+            );
+            self.sounds
+                .play(&self.sounds.lvlup, self.settings.effective_sfx_gain(), 1.0);
+            self.gamepad
+                .trigger_haptic(HapticEvent::Overdrive, self.settings.vibration);
+        }
         self.touch.clear();
         self.state = ScreenState::Playing;
     }
 
+    /// Completes a Stage Intermission choice (field repair or bonus upgrade card) and launches the new Stage.
+    pub fn complete_stage_transition(&mut self, bonus_upgrade: bool, vp: Viewport) {
+        self.touch.clear();
+        self.stage_level = self.pending_stage_level.clamp(1, 5);
+        self.e_bullets.clear();
+
+        if !bonus_upgrade {
+            self.player.hp = (self.player.hp + self.player.max_hp * 0.45).min(self.player.max_hp);
+            self.player.shield = self.player.max_shield;
+        }
+
+        self.launch_wave_encounter(vp);
+        self.rotate_music_track(crate::audio::MusicTrack::Combat, true);
+
+        let stage = stage_by_level(self.stage_level);
+        let mut title = TextBuf::<64>::new();
+        let _ = write!(&mut title, "POZIOM {}: {}", stage.level, stage.name);
+        self.banner
+            .show(title.as_str(), stage.subtitle, 3.8, stage.grid_color(255));
+
+        if bonus_upgrade {
+            self.roll_levelup();
+        } else {
+            self.state = ScreenState::Playing;
+        }
+    }
+
+    /// Extracts after clearing the final Sector Overlord Boss, awarding a +25% victory shard bonus.
+    pub fn extract_victory(&mut self) {
+        let bonus = (self.run_shards / 4).max(50);
+        self.run_shards = self.run_shards.saturating_add(bonus);
+        self.sounds
+            .play(&self.sounds.lvlup, self.settings.effective_sfx_gain(), 0.95);
+        self.finish_run(true);
+    }
+
+    /// Enters Endless Overdrive Mode (`SEKTOR NIESKONCZONY`) with escalating loop multipliers.
+    pub fn enter_endless_mode(&mut self, vp: Viewport) {
+        self.touch.clear();
+        self.endless_mode = true;
+        self.endless_loop = 1;
+        // Emergency field repair & overdrive boost for entering Endless Sector
+        self.player.hp = (self.player.hp + self.player.max_hp * 0.40).min(self.player.max_hp);
+        self.player.shield = self.player.max_shield;
+        self.player.overdrive_timer = self.player.overdrive_timer.max(6.0);
+        self.e_bullets.clear();
+
+        let cap_wave = final_campaign_wave();
+        if self.wave <= cap_wave {
+            self.wave = cap_wave;
+        }
+        self.wave_timer = 0.0;
+        self.state = ScreenState::Playing;
+        self.advance_wave(vp);
+        self.banner.show(
+            "SEKTOR NIESKONCZONY - PETLA 1",
+            "ESKALUJACE MNOZNIKI WROGOW I NAGROD (OVERDRIVE!)",
+            4.0,
+            Color::from_rgba(249, 200, 14, 255),
+        );
+    }
+
     pub fn finish_run(&mut self, victory: bool) {
         self.touch.clear();
+        self.gamepad.stop_rumble();
         // Immediately delete mid-run save on death/completion to prevent save-scumming.
         self.delete_saved_run();
 
@@ -248,6 +361,14 @@ impl Game {
         self.is_new_record = self.wave > self.meta.best_wave || self.kills > self.meta.best_kills;
         if self.wave > self.meta.best_wave {
             self.meta.best_wave = self.wave;
+        }
+        if self.stage_level > self.meta.best_stage {
+            self.meta.best_stage = self.stage_level.min(5);
+        }
+        let sc_idx =
+            (self.meta.selected_scenario as usize).min(self.meta.scenario_best_wave.len() - 1);
+        if self.wave > self.meta.scenario_best_wave[sc_idx] {
+            self.meta.scenario_best_wave[sc_idx] = self.wave;
         }
         if self.kills > self.meta.best_kills {
             self.meta.best_kills = self.kills;
@@ -259,28 +380,75 @@ impl Game {
     }
 
     pub fn advance_wave(&mut self, vp: Viewport) {
+        let cap_wave = final_campaign_wave();
         self.wave = self.wave.saturating_add(1);
-        if cfg!(feature = "demo") && self.wave > DEMO_MAX_WAVE {
-            self.finish_run(true);
+        if !self.endless_mode && self.wave > cap_wave {
+            self.wave = cap_wave;
+            self.touch.clear();
+            self.ui_focus.sector_clear_idx = 0;
+            self.state = ScreenState::SectorClear;
             return;
         }
 
+        let next_stage = stage_number_for_wave(self.wave);
+        if !self.endless_mode && next_stage > self.stage_level && self.wave <= cap_wave {
+            // Pause briefly between thematic Stages (POZIOM 1->2->3->4->5) for an Intermission bonus!
+            self.pending_stage_level = next_stage;
+            self.touch.clear();
+            self.ui_focus.stage_trans_idx = 0;
+            self.sounds
+                .play(&self.sounds.lvlup, self.settings.effective_sfx_gain(), 0.85);
+            self.save_active_run();
+            self.state = ScreenState::StageTransition;
+            return;
+        }
+
+        self.stage_level = next_stage;
+        if self.endless_mode && self.wave > cap_wave {
+            let new_loop = 1 + (self.wave - cap_wave - 1) / (WAVES_PER_STAGE * 2);
+            if new_loop > self.endless_loop {
+                self.endless_loop = new_loop;
+            }
+        }
+
+        self.launch_wave_encounter(vp);
+        if self.wave_event != WaveEvent::Boss {
+            self.rotate_music_track(crate::audio::MusicTrack::Combat, true);
+        }
+    }
+
+    fn launch_wave_encounter(&mut self, vp: Viewport) {
+        let cap_wave = final_campaign_wave();
         let w = self.wave;
         let diff = self.difficulty();
-        let ev = event_for_wave(w);
+        let ev = if !self.endless_mode && w == cap_wave {
+            WaveEvent::Boss
+        } else {
+            event_for_wave(w)
+        };
         self.wave_event = ev;
 
         let mut title = TextBuf::<64>::new();
         match ev {
             WaveEvent::Boss => {
                 let boss_cnt = boss_count_for_wave(w, diff);
-                let _ = write!(
-                    &mut title,
-                    "FALA {} - ALARM: OVERLORD BOSS x{}!",
-                    w, boss_cnt
-                );
-                let sub = if boss_cnt >= 2 {
-                    "WIELU BOSSOW + ESKORTA SNAJPEROW"
+                if !self.endless_mode && w == cap_wave {
+                    let _ = write!(
+                        &mut title,
+                        "POZIOM {} - FINALNY OVERLORD BOSS!",
+                        self.stage_level
+                    );
+                } else {
+                    let _ = write!(
+                        &mut title,
+                        "POZ {} FALA {} - BOSS x{}!",
+                        self.stage_level, w, boss_cnt
+                    );
+                }
+                let sub = if !self.endless_mode && w == cap_wave {
+                    "POKONAJ BOSSA: EKSTRAKCJA LUB SEKTOR NIESKONCZONY"
+                } else if boss_cnt >= 2 {
+                    "WIELU BOSSOW + ESKORTA SNAJPEROW I WARDENOW"
                 } else {
                     "UNIKAJ FAL POCISKOW - DASH DAJE NIESMIERTELNOSC"
                 };
@@ -290,8 +458,13 @@ impl Game {
                     3.6,
                     Color::from_rgba(184, 41, 234, 255),
                 );
+                self.effects.add_chroma_flash(0.90);
+                self.rotate_music_track(crate::audio::MusicTrack::Boss, true);
                 for _ in 0..boss_cnt {
                     self.spawn_enemy(EnemyKind::Boss, vp);
+                }
+                if w >= 6 {
+                    self.spawn_enemy(EnemyKind::Warden, vp);
                 }
                 for _ in 0..(2 + w / 4 + diff.id) {
                     self.spawn_enemy(EnemyKind::Sniper, vp);
@@ -381,7 +554,7 @@ impl Game {
             .retain(|eb| eb.pos.distance_squared(bpos) > clear_r2);
 
         let gold = Color::from_rgba(249, 200, 14, 255);
-        self.effects.spawn_ring(bpos, 360.0, gold, 0.5);
+        self.effects.spawn_shockwave(bpos, 360.0, gold, 0.5);
         let mut msg = TextBuf::<32>::new();
         let _ = write!(&mut msg, "OVERDRIVE! +{} SHARDS", bonus_shards);
         self.effects.spawn_text(bpos + vec2(0.0, -28.0), msg, gold);
@@ -390,12 +563,12 @@ impl Game {
         self.effects.add_shake(7.0, self.settings.shake_scale());
         self.effects.add_hit_stop(0.045, self.settings.hit_stop);
         self.gamepad
-            .trigger_rumble(0.55, 110, self.settings.vibration);
+            .trigger_haptic(HapticEvent::Overdrive, self.settings.vibration);
 
         if self.xp >= self.next_xp {
             self.xp -= self.next_xp;
             self.level = self.level.saturating_add(1);
-            self.next_xp = next_level_xp(self.next_xp);
+            self.next_xp = next_level_xp(self.level);
             self.roll_levelup();
         }
     }

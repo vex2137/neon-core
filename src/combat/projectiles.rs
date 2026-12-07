@@ -9,6 +9,8 @@ pub struct Bullet {
     pub dmg: f32,
     pub life: f32,
     pub pierce: i32,
+    pub bounces: u8,
+    pub evolved: bool,
 }
 
 #[derive(Clone, Copy, Debug)]

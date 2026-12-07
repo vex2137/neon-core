@@ -86,7 +86,8 @@ pub fn update_hazards(
             let crimson = Color::from_rgba(255, 58, 92, 255);
             effects.spawn_ring(h.pos, h.radius * 1.15, crimson, 0.34);
             sounds.play(&sounds.boom, sfx_gain, 0.55);
-            for _ in 0..10 {
+            let burst = effects.scaled_burst_count(10);
+            for _ in 0..burst {
                 let a = rng.range_f32(0.0, std::f32::consts::TAU);
                 let spd = rng.range_f32(60.0, 210.0);
                 effects.spawn_particle(
@@ -120,6 +121,9 @@ pub fn update_gems(
 ) -> GemPickupTotals {
     let mag_r2 = magnet_radius * magnet_radius;
     let combo_mult = combo_xp_multiplier(combo);
+    // Keep full greed_mult on Shards while moderating XP multiplier stacking so level-ups stay steady.
+    let xp_greed = 1.0 + (greed_mult - 1.0).max(0.0) * 0.40;
+    let xp_combo = 1.0 + (combo_mult - 1.0).max(0.0) * 0.55;
     let mut totals = GemPickupTotals::default();
 
     let mut gi = gems.len();
@@ -132,7 +136,7 @@ pub fn update_gems(
         }
         if dist_sq < 24.0 * 24.0 {
             let g = gems.swap_remove(gi);
-            totals.xp_gained += g.xp * greed_mult * combo_mult;
+            totals.xp_gained += g.xp * xp_greed * xp_combo;
             if g.shard > 0 {
                 totals.shards_gained = totals
                     .shards_gained

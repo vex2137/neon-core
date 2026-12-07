@@ -26,6 +26,12 @@ pub fn try_trigger_dash(
         None
     };
 
+    // AEGIS BASTION: Dash triggers an immediate energy barrier surge (+20% max shield).
+    if selected_ship == 4 && player.max_shield > 0.0 {
+        player.shield = (player.shield + player.max_shield * 0.20).min(player.max_shield);
+        player.shield_delay = 0.0;
+    }
+
     if move_dir.length_squared() > 0.01 {
         player.dash_dir = move_dir.normalize();
     } else {

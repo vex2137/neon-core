@@ -149,7 +149,57 @@ pub fn boss_count_for_wave(wave: u32, diff: DifficultySpec) -> u32 {
     }
 }
 
+/// Escalating multipliers applied during Endless Sector (`SEKTOR NIESKONCZONY`) loops.
+#[derive(Clone, Copy, Debug)]
+pub struct EndlessMultipliers {
+    pub hp_mult: f32,
+    pub speed_mult: f32,
+    pub reward_mult: f32,
+}
+
+impl EndlessMultipliers {
+    #[inline]
+    pub fn for_loop(endless_loop: u32) -> Self {
+        if endless_loop == 0 {
+            return Self {
+                hp_mult: 1.0,
+                speed_mult: 1.0,
+                reward_mult: 1.0,
+            };
+        }
+        let l = endless_loop as f32;
+        Self {
+            hp_mult: 1.0 + l * 0.35 + (l * l) * 0.05,
+            speed_mult: (1.0 + l * 0.08).min(1.55),
+            reward_mult: 1.0 + l * 0.30,
+        }
+    }
+}
+
+/// Computes smoothed wave HP scaling factor.
+/// Waves 1–4 ramp gently across Normal, Hardcore, and Nightmare before converging
+/// to full high-intensity late-game scaling at Wave 5+.
+#[inline]
+pub fn wave_hp_scale(wave: u32, diff: DifficultySpec) -> f32 {
+    if wave <= 4 {
+        let linear = wave.saturating_sub(1) as f32 * 0.22;
+        let diff_ramp = match wave {
+            0 | 1 => 0.72,
+            2 => 0.82,
+            3 => 0.91,
+            _ => 1.0,
+        };
+        let eff_diff_hp = 1.0 + (diff.hp_mult - 1.0) * diff_ramp;
+        (1.0 + linear) * eff_diff_hp
+    } else {
+        let linear = wave.saturating_sub(1) as f32 * 0.30;
+        let endgame = ((wave - 4) as f32).powf(1.5) * 0.26;
+        (1.0 + linear + endgame) * diff.hp_mult
+    }
+}
+
 /// Computes enemy spawn rate (enemies/sec) for the active wave, event, and difficulty.
+/// Early waves (1–4) ramp smoothly before hitting full intensity on wave 5+.
 #[inline]
 pub fn wave_spawn_rate(wave: u32, event: WaveEvent, diff: DifficultySpec) -> f32 {
     let event_rate_mult = match event {
@@ -157,8 +207,20 @@ pub fn wave_spawn_rate(wave: u32, event: WaveEvent, diff: DifficultySpec) -> f32
         WaveEvent::Bomber => 1.25,
         _ => 1.0,
     };
-    let diff_rate_mult = 1.0 + diff.id as f32 * 0.22;
-    ((2.0 + wave as f32 * 0.72) * event_rate_mult * diff_rate_mult).min(18.0)
+    let base_rate = match wave {
+        0 | 1 => 1.85,
+        2 => 2.55,
+        3 => 3.30,
+        4 => 4.20,
+        _ => 2.0 + wave as f32 * 0.72,
+    };
+    let diff_ramp = if wave <= 4 {
+        0.65 + wave.saturating_sub(1) as f32 * 0.116
+    } else {
+        1.0
+    };
+    let diff_rate_mult = 1.0 + diff.id as f32 * 0.22 * diff_ramp;
+    (base_rate * event_rate_mult * diff_rate_mult).min(18.0)
 }
 
 #[cfg(test)]

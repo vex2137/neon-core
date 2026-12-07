@@ -18,6 +18,9 @@ pub struct EnemyAiOutcome {
     pub player_pull: Vec2,
     /// True if any enemy became dead (e.g., Shrapnel Bomber self-detonated).
     pub any_died: bool,
+    /// Stack-allocated queue of micro-drone spawn positions deployed by `Warden` units.
+    pub drone_spawns: [Vec2; 8],
+    pub drone_spawn_len: usize,
 }
 
 fn push_enemy_bullet(
@@ -59,6 +62,8 @@ pub fn update_enemies_ai(
         player_shake: 0.0,
         player_pull: Vec2::ZERO,
         any_died: false,
+        drone_spawns: [Vec2::ZERO; 8],
+        drone_spawn_len: 0,
     };
 
     for (i, enemy) in enemies.iter_mut().enumerate() {
@@ -228,6 +233,40 @@ pub fn update_enemies_ai(
                         Color::from_rgba(184, 41, 234, 255)
                     };
                     effects.spawn_ring(epos, erad * 2.1, rcol, 0.28);
+                }
+            }
+            EnemyKind::Warden => {
+                // Tactical Shield-Carrier: maintains mid-range orbit and deploys fast micro-drones.
+                let strafe_dir = if (i & 1) == 0 { 1.0 } else { -1.0 };
+                let radial = if dist > 340.0 {
+                    0.95
+                } else if dist < 240.0 {
+                    -0.75
+                } else {
+                    0.0
+                };
+                let mv = vec2(
+                    dir.x * radial - dir.y * 0.75 * strafe_dir,
+                    dir.y * radial + dir.x * 0.75 * strafe_dir,
+                );
+                enemy.pos += mv * e_speed * dt;
+
+                enemy.shoot_cd -= dt;
+                if enemy.shoot_cd <= 0.0 && dist < 760.0 {
+                    enemy.shoot_cd = if elite { 3.4 } else { 4.6 };
+                    let deploy_cnt = if elite { 3 } else { 2 };
+                    let teal = Color::from_rgba(0, 235, 195, 255);
+                    effects.spawn_ring(epos, erad * 2.5, teal, 0.30);
+                    sounds.play(&sounds.warden_cue, sfx_gain, 0.55);
+                    for d in 0..deploy_cnt {
+                        if outcome.drone_spawn_len < outcome.drone_spawns.len() {
+                            let a =
+                                e_angle + (d as f32 * std::f32::consts::TAU) / deploy_cnt as f32;
+                            outcome.drone_spawns[outcome.drone_spawn_len] =
+                                epos + Vec2::from_angle(a) * (erad + 16.0);
+                            outcome.drone_spawn_len += 1;
+                        }
+                    }
                 }
             }
             EnemyKind::Swarmer | EnemyKind::Tank => {

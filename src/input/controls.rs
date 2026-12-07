@@ -16,6 +16,8 @@ pub struct FrameInput {
     pub manual_aim_dir: Option<Vec2>,
     pub fire_held: bool,
     pub dash_pressed: bool,
+    pub emp_pressed: bool,
+    pub overdrive_pressed: bool,
     pub pause_pressed: bool,
 }
 
@@ -52,6 +54,8 @@ pub fn merge_playing_inputs(
         manual_aim_dir,
         fire_held,
         dash_pressed: dash_triggered || gamepad.dash_pressed,
+        emp_pressed: gamepad.emp_pressed,
+        overdrive_pressed: gamepad.overdrive_pressed,
         pause_pressed: false,
     }
 }
@@ -67,8 +71,9 @@ pub fn poll_playing_input(
     let mut dash_triggered = false;
     let mut pause_triggered = false;
 
-    // Desktop mouse clicks on Pause / Dash HUD buttons when no touch is active.
+    // Desktop mouse clicks on Pause (and Dash only if touch UI is visible) when no touch is active.
     if touch_list.is_empty() && is_mouse_button_pressed(MouseButton::Left) {
+        touch_state.on_non_touch_input();
         let (mx, my) = mouse_position();
         let vm = vec2(mx / vp.scale, my / vp.scale);
         if pause_button_rect(vp).contains(vm) {
@@ -78,7 +83,9 @@ pub fn poll_playing_input(
                 ..FrameInput::default()
             };
         }
-        if vm.distance_squared(dash_button_center(vp)) <= 52.0 * 52.0 {
+        if touch_state.touch_ui_visible
+            && vm.distance_squared(dash_button_center(vp)) <= 52.0 * 52.0
+        {
             dash_triggered = true;
         }
     }
@@ -116,6 +123,17 @@ pub fn poll_playing_input(
         kb_move.x += 1.0;
     }
 
+    let kb_or_gp_active = kb_move.length_squared() > 0.0
+        || dash_triggered
+        || gamepad.any_activity
+        || is_key_pressed(KeyCode::Q)
+        || is_key_pressed(KeyCode::E)
+        || is_key_pressed(KeyCode::F)
+        || is_key_pressed(KeyCode::RightShift);
+    if touch_list.is_empty() && kb_or_gp_active {
+        touch_state.on_non_touch_input();
+    }
+
     let touch_aim = if touch_state.right_stick.touch_id.is_some()
         && touch_state.right_stick.dir.length_squared() > 0.01
     {
@@ -138,7 +156,7 @@ pub fn poll_playing_input(
         None
     };
 
-    merge_playing_inputs(
+    let mut out = merge_playing_inputs(
         touch_state.left_stick.dir,
         kb_move,
         gamepad,
@@ -147,5 +165,12 @@ pub fn poll_playing_input(
         mouse_fire,
         dash_triggered,
         pause_triggered,
-    )
+    );
+    if is_key_pressed(KeyCode::Q) || is_key_pressed(KeyCode::E) {
+        out.emp_pressed = true;
+    }
+    if is_key_pressed(KeyCode::F) || is_key_pressed(KeyCode::RightShift) {
+        out.overdrive_pressed = true;
+    }
+    out
 }

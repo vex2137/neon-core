@@ -39,10 +39,23 @@ impl Default for Stick {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct TouchState {
     pub left_stick: Stick,
     pub right_stick: Stick,
+    /// True on Android by default; auto-hidden on desktop unless touch input is actively used.
+    pub touch_ui_visible: bool,
+}
+
+#[allow(clippy::derivable_impls)]
+impl Default for TouchState {
+    fn default() -> Self {
+        Self {
+            left_stick: Stick::new(),
+            right_stick: Stick::new(),
+            touch_ui_visible: cfg!(target_os = "android"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -57,6 +70,15 @@ impl TouchState {
         self.right_stick = Stick::new();
     }
 
+    /// Hides virtual touch controls on desktop when keyboard, mouse, or gamepad input is active.
+    #[inline]
+    pub fn on_non_touch_input(&mut self) {
+        #[cfg(not(target_os = "android"))]
+        {
+            self.touch_ui_visible = false;
+        }
+    }
+
     /// Processes a frame's touch events in physical pixels, mapping them to virtual viewport units.
     pub fn process_touches(
         &mut self,
@@ -64,6 +86,9 @@ impl TouchState {
         vp: Viewport,
         settings: Settings,
     ) -> TouchActionFlags {
+        if !touch_events.is_empty() {
+            self.touch_ui_visible = true;
+        }
         let mut actions = TouchActionFlags::default();
         let pause_rect = pause_button_rect(vp);
         let dash_pos = dash_button_center(vp);

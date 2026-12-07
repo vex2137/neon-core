@@ -5,6 +5,7 @@ use macroquad::prelude::{screen_height, screen_width};
 pub const VIRTUAL_HEIGHT: f32 = 540.0;
 pub const ARENA_RADIUS: f32 = 2800.0;
 pub const DEMO_MAX_WAVE: u32 = 8;
+pub const CAMPAIGN_MAX_WAVE: u32 = 15; // 5 thematic Stages x 3 waves each
 
 pub const MAX_BULLETS: usize = 520;
 pub const MAX_EBULLETS: usize = 320;
@@ -12,10 +13,13 @@ pub const MAX_HAZARDS: usize = 28;
 pub const MAX_MINES: usize = 18;
 pub const MAX_ENEMIES: usize = 420;
 pub const MAX_PARTICLES: usize = 640;
+pub const MAX_PARTICLES_EXTREME: usize = 1120; // 1.75x Ultra budget for GraphicsQuality::Max
 pub const MAX_RINGS: usize = 48;
 pub const MAX_TEXTS: usize = 80;
 pub const MAX_GEMS: usize = 380;
 pub const MAX_ARCS: usize = 48;
+pub const MAX_GHOSTS: usize = 48;
+pub const MAX_GHOSTS_EXTREME: usize = 72;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Viewport {

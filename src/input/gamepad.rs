@@ -12,6 +12,183 @@ use macroquad::prelude::{is_key_pressed, KeyCode};
 #[cfg(target_os = "android")]
 use std::sync::Mutex;
 
+/// Controller button glyph layout detected from the active gamepad's name/vendor.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GamepadLayout {
+    #[default]
+    Xbox,
+    PlayStation,
+    Nintendo,
+}
+
+impl GamepadLayout {
+    /// Detects controller layout from the OS/gilrs device name string (case-insensitive).
+    #[allow(dead_code)]
+    pub fn from_device_name(name: &str) -> Self {
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("ps5")
+            || lower.contains("dualsense")
+            || lower.contains("ps4")
+            || lower.contains("dualshock")
+            || lower.contains("sony")
+            || lower.contains("wireless controller")
+        {
+            Self::PlayStation
+        } else if lower.contains("nintendo")
+            || lower.contains("switch")
+            || lower.contains("joy-con")
+            || lower.contains("pro controller")
+        {
+            Self::Nintendo
+        } else {
+            Self::Xbox
+        }
+    }
+
+    #[inline]
+    pub fn confirm_label(self) -> &'static str {
+        match self {
+            Self::PlayStation => "[X]",
+            Self::Nintendo => "[B]",
+            Self::Xbox => "[A]",
+        }
+    }
+
+    #[inline]
+    pub fn back_label(self) -> &'static str {
+        match self {
+            Self::PlayStation => "[O]",
+            Self::Nintendo => "[A]",
+            Self::Xbox => "[B]",
+        }
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn west_label(self) -> &'static str {
+        match self {
+            Self::PlayStation => "[KWADRAT]",
+            Self::Nintendo => "[Y]",
+            Self::Xbox => "[X]",
+        }
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn north_label(self) -> &'static str {
+        match self {
+            Self::PlayStation => "[TROJKAT]",
+            Self::Nintendo => "[X]",
+            Self::Xbox => "[Y]",
+        }
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn lb_label(self) -> &'static str {
+        match self {
+            Self::PlayStation => "[L1]",
+            Self::Nintendo => "[L]",
+            Self::Xbox => "[LB]",
+        }
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn rb_label(self) -> &'static str {
+        match self {
+            Self::PlayStation => "[R1]",
+            Self::Nintendo => "[R]",
+            Self::Xbox => "[RB]",
+        }
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn lt_label(self) -> &'static str {
+        match self {
+            Self::PlayStation => "[L2]",
+            Self::Nintendo => "[ZL]",
+            Self::Xbox => "[LT]",
+        }
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn rt_label(self) -> &'static str {
+        match self {
+            Self::PlayStation => "[R2]",
+            Self::Nintendo => "[ZR]",
+            Self::Xbox => "[RT]",
+        }
+    }
+
+    #[inline]
+    pub fn tabs_label(self) -> &'static str {
+        match self {
+            Self::PlayStation => "[L1]/[R1]",
+            Self::Nintendo => "[L]/[R]",
+            Self::Xbox => "[LB]/[RB]",
+        }
+    }
+
+    #[inline]
+    pub fn dash_label(self) -> &'static str {
+        match self {
+            Self::PlayStation => "[L2/X]",
+            Self::Nintendo => "[ZL/B]",
+            Self::Xbox => "[LT/A]",
+        }
+    }
+
+    #[inline]
+    pub fn emp_label(self) -> &'static str {
+        match self {
+            Self::PlayStation => "[O/KWADRAT]",
+            Self::Nintendo => "[A/Y]",
+            Self::Xbox => "[B/X]",
+        }
+    }
+
+    #[inline]
+    pub fn overdrive_label(self) -> &'static str {
+        match self {
+            Self::PlayStation => "[R2/R1]",
+            Self::Nintendo => "[ZR/R]",
+            Self::Xbox => "[RT/RB]",
+        }
+    }
+}
+
+/// High-impact gameplay events eligible for crisp, tamed haptic feedback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HapticEvent {
+    Dash,
+    ShieldHit,
+    PlayerHullHit,
+    EmpBlast,
+    Overdrive,
+    EliteKill,
+    BossKill,
+}
+
+impl HapticEvent {
+    /// Returns `(intensity 0..=0.5, duration_ms, min_cooldown_sec)` tuned to feel crisp without buzzing.
+    #[inline]
+    pub fn profile(self) -> (f32, u32, f32) {
+        match self {
+            Self::Dash => (0.14, 38, 0.24),
+            Self::ShieldHit => (0.16, 42, 0.26),
+            Self::EliteKill => (0.20, 50, 0.28),
+            Self::Overdrive => (0.28, 65, 0.30),
+            Self::EmpBlast => (0.30, 72, 0.30),
+            Self::PlayerHullHit => (0.36, 80, 0.32),
+            Self::BossKill => (0.46, 105, 0.40),
+        }
+    }
+}
+
 /// Radial deadzone with smooth rescaling from `0.0` at the deadzone edge to `1.0` at full deflection.
 #[inline]
 pub fn apply_radial_deadzone(raw: Vec2, deadzone: f32) -> Vec2 {
@@ -49,12 +226,15 @@ pub struct RawGamepadState {
 /// Per-frame processed gamepad snapshot (analog vectors after deadzone + clean edge-triggered actions).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GamepadSnapshot {
-    #[allow(dead_code)]
     pub connected: bool,
+    #[allow(dead_code)]
+    pub layout: GamepadLayout,
     pub move_dir: Vec2,
     pub aim_dir: Option<Vec2>,
     pub fire_held: bool,
     pub dash_pressed: bool,
+    pub emp_pressed: bool,
+    pub overdrive_pressed: bool,
     pub pause_pressed: bool,
 
     // UI navigation edges
@@ -248,6 +428,8 @@ pub struct GamepadManager {
     rumble_effect: Option<gilrs::ff::Effect>,
 
     prev_dash_combo: bool,
+    prev_emp_combo: bool,
+    prev_overdrive_combo: bool,
     prev_pause: bool,
     prev_confirm: bool,
     prev_back: bool,
@@ -257,6 +439,9 @@ pub struct GamepadManager {
     last_nav_y: i8,
     nav_repeat_x: f32,
     nav_repeat_y: f32,
+    rumble_cooldown: f32,
+    rumble_intensity: f32,
+    pub layout: GamepadLayout,
     pub last_snapshot: GamepadSnapshot,
 }
 
@@ -273,6 +458,8 @@ impl GamepadManager {
             #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
             rumble_effect: None,
             prev_dash_combo: false,
+            prev_emp_combo: false,
+            prev_overdrive_combo: false,
             prev_pause: false,
             prev_confirm: false,
             prev_back: false,
@@ -282,6 +469,9 @@ impl GamepadManager {
             last_nav_y: 0,
             nav_repeat_x: 0.0,
             nav_repeat_y: 0.0,
+            rumble_cooldown: 0.0,
+            rumble_intensity: 0.0,
+            layout: GamepadLayout::Xbox,
             last_snapshot: GamepadSnapshot::default(),
         }
     }
@@ -297,6 +487,8 @@ impl GamepadManager {
             #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
             rumble_effect: None,
             prev_dash_combo: false,
+            prev_emp_combo: false,
+            prev_overdrive_combo: false,
             prev_pause: false,
             prev_confirm: false,
             prev_back: false,
@@ -306,8 +498,21 @@ impl GamepadManager {
             last_nav_y: 0,
             nav_repeat_x: 0.0,
             nav_repeat_y: 0.0,
+            rumble_cooldown: 0.0,
+            rumble_intensity: 0.0,
+            layout: GamepadLayout::Xbox,
             last_snapshot: GamepadSnapshot::default(),
         }
+    }
+
+    #[inline]
+    pub fn layout(&self) -> GamepadLayout {
+        self.layout
+    }
+
+    #[cfg(test)]
+    pub fn set_layout(&mut self, layout: GamepadLayout) {
+        self.layout = layout;
     }
 
     pub fn poll(&mut self, dt: f32, settings: Settings) -> GamepadSnapshot {
@@ -324,6 +529,15 @@ impl GamepadManager {
         dt: f32,
         settings: Settings,
     ) -> GamepadSnapshot {
+        if !settings.vibration {
+            self.stop_rumble();
+        } else if self.rumble_cooldown > 0.0 {
+            self.rumble_cooldown = (self.rumble_cooldown - dt).max(0.0);
+            if self.rumble_cooldown <= 0.0 {
+                self.stop_rumble();
+            }
+        }
+
         let dz = settings.deadzone_f32();
         let left = apply_radial_deadzone(raw.left_stick, dz);
         let right = apply_radial_deadzone(raw.right_stick, dz);
@@ -338,12 +552,24 @@ impl GamepadManager {
             None
         };
 
+        // Dedicated twin-stick combat bindings:
+        // - RT / R1 (RB): Primary fire (when auto_fire is off) or Overdrive trigger
+        // - LT / L1 (LB) / South (A/Cross): Dash
+        // - East (B/Circle) / West (X/Square): Supernova / EMP pulse
         let rt_down = raw.rt > 0.35;
         let lt_down = raw.lt > 0.35;
-        let fire_held = rt_down || raw.rb || raw.south;
-        let dash_now = rt_down || lt_down || raw.rb || raw.south || raw.west || raw.north;
+        let fire_held = rt_down || raw.rb;
+        let overdrive_now = rt_down || raw.rb || raw.north;
+        let overdrive_pressed = overdrive_now && !self.prev_overdrive_combo;
+        self.prev_overdrive_combo = overdrive_now;
+
+        let dash_now = lt_down || raw.lb || raw.south;
         let dash_pressed = dash_now && !self.prev_dash_combo;
         self.prev_dash_combo = dash_now;
+
+        let emp_now = raw.east || raw.west;
+        let emp_pressed = emp_now && !self.prev_emp_combo;
+        self.prev_emp_combo = emp_now;
 
         let pause_down = raw.start || raw.select;
         let pause_pressed = pause_down && !self.prev_pause;
@@ -421,6 +647,9 @@ impl GamepadManager {
             && (move_dir.length_squared() > 0.01
                 || aim_dir.is_some()
                 || fire_held
+                || dash_pressed
+                || emp_pressed
+                || overdrive_pressed
                 || pause_pressed
                 || confirm_pressed
                 || back_pressed
@@ -433,10 +662,13 @@ impl GamepadManager {
 
         GamepadSnapshot {
             connected: raw.connected,
+            layout: self.layout,
             move_dir,
             aim_dir,
             fire_held,
             dash_pressed,
+            emp_pressed,
+            overdrive_pressed,
             pause_pressed,
             nav_up,
             nav_down,
@@ -450,21 +682,69 @@ impl GamepadManager {
         }
     }
 
-    /// Triggers short controller vibration when supported and enabled (graceful no-op otherwise).
-    #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
-    pub fn trigger_rumble(&mut self, intensity: f32, duration_ms: u32, enabled: bool) {
-        if !enabled || !intensity.is_finite() || intensity <= 0.0 || duration_ms == 0 {
-            return;
+    /// Evaluates whether a haptic pulse is allowed by the cooldown/priority throttle,
+    /// updating cooldown state when accepted. Returns `true` if accepted.
+    pub fn accept_haptic_throttle(
+        &mut self,
+        intensity: f32,
+        min_cooldown_sec: f32,
+        enabled: bool,
+    ) -> bool {
+        if !enabled || !intensity.is_finite() || intensity <= 0.0 {
+            return false;
         }
-        use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Replay, Ticks};
+        let clamped = intensity.clamp(0.0, 0.50);
+        if self.rumble_cooldown > 0.0 && clamped <= self.rumble_intensity + 0.08 {
+            return false;
+        }
+        self.rumble_intensity = clamped;
+        self.rumble_cooldown = min_cooldown_sec.clamp(0.20, 0.60);
+        true
+    }
+
+    /// Triggers a crisp, tamed haptic pulse for a high-impact gameplay event.
+    /// Returns `true` if accepted by throttling (even when no physical FF motor is attached).
+    pub fn trigger_haptic(&mut self, event: HapticEvent, enabled: bool) -> bool {
+        let (intensity, duration_ms, min_cd) = event.profile();
+        if !self.accept_haptic_throttle(intensity, min_cd, enabled) {
+            return false;
+        }
+        self.emit_rumble_hw(intensity, duration_ms);
+        true
+    }
+
+    /// Explicitly stops any active controller force-feedback effect immediately.
+    #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
+    pub fn stop_rumble(&mut self) {
+        if let Some(eff) = self.rumble_effect.take() {
+            let _ = eff.stop();
+        }
+        self.rumble_cooldown = 0.0;
+        self.rumble_intensity = 0.0;
+    }
+
+    #[cfg(any(target_os = "android", target_arch = "wasm32"))]
+    pub fn stop_rumble(&mut self) {
+        self.rumble_cooldown = 0.0;
+        self.rumble_intensity = 0.0;
+    }
+
+    #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
+    fn emit_rumble_hw(&mut self, intensity: f32, duration_ms: u32) {
+        use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Repeat, Replay, Ticks};
+        if let Some(prev) = self.rumble_effect.take() {
+            let _ = prev.stop();
+        }
         let (Some(gilrs), Some(id)) = (self.gilrs.as_mut(), self.active_id) else {
             return;
         };
         if !gilrs.gamepad(id).is_ff_supported() {
             return;
         }
-        let mag = (intensity.clamp(0.0, 1.0) * u16::MAX as f32) as u16;
-        let ticks = Ticks::from_ms(duration_ms.min(600));
+        let clamped = intensity.clamp(0.0, 0.50);
+        let mag = (clamped * u16::MAX as f32) as u16;
+        let dur_ms = duration_ms.min(140);
+        let ticks = Ticks::from_ms(dur_ms);
         if let Ok(eff) = EffectBuilder::new()
             .add_effect(BaseEffect {
                 kind: BaseEffectType::Strong { magnitude: mag },
@@ -474,6 +754,7 @@ impl GamepadManager {
                 },
                 ..Default::default()
             })
+            .repeat(Repeat::For(ticks))
             .gamepads(&[id])
             .finish(gilrs)
         {
@@ -483,7 +764,7 @@ impl GamepadManager {
     }
 
     #[cfg(any(target_os = "android", target_arch = "wasm32"))]
-    pub fn trigger_rumble(&mut self, _intensity: f32, _duration_ms: u32, _enabled: bool) {}
+    fn emit_rumble_hw(&mut self, _intensity: f32, _duration_ms: u32) {}
 
     #[cfg(target_os = "android")]
     fn sample_raw(&mut self) -> RawGamepadState {
@@ -538,6 +819,7 @@ impl GamepadManager {
         };
 
         let gp = gilrs.gamepad(id);
+        self.layout = GamepadLayout::from_device_name(gp.name());
         let lx = gp.value(Axis::LeftStickX);
         // gilrs uses +Y up; invert to match Macroquad screen/world (+Y down).
         let ly = -gp.value(Axis::LeftStickY);

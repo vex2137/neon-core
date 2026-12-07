@@ -48,6 +48,7 @@ fn window_conf() -> Conf {
 #[macroquad::main(window_conf)]
 async fn main() {
     let mut game = Game::new(SoundBank::empty());
+    let mut world_surface = ui::world_render::WorldSurface::new();
     let mut audio_initialized = false;
 
     loop {
@@ -81,7 +82,14 @@ async fn main() {
         } else {
             0.0
         };
-        clear_background(Color::from_rgba(4, 6, 11, 255));
+        game.sync_music(dt);
+        game.sounds.poll_music_load().await;
+        let bg_col = if game.state == ScreenState::Menu {
+            Color::from_rgba(5, 8, 18, 255)
+        } else {
+            game.current_stage().bg_color()
+        };
+        clear_background(bg_col);
 
         let vp = Viewport::current();
         let gp_snap = game.gamepad.poll(dt, game.settings);
@@ -96,6 +104,10 @@ async fn main() {
             game.ui_focus.gamepad_nav_active = false;
         }
 
+        if game.state != ScreenState::Playing {
+            game.gamepad.stop_rumble();
+        }
+
         match game.state {
             ScreenState::Menu => {
                 let nav = MenuNavInput::from_gamepad_and_keyboard(&gp_snap);
@@ -107,7 +119,7 @@ async fn main() {
                         poll_playing_input(&mut game.touch, gp_snap, vp, game.settings);
                     game.step_playing(dt, frame_input, vp);
                 }
-                ui::world_render::render_world(&game, vp);
+                ui::world_render::render_world_ex(&game, vp, Some(&mut world_surface));
                 ui::hud::render_hud(&game, vp);
             }
             ScreenState::Paused => {
@@ -121,6 +133,14 @@ async fn main() {
             ScreenState::LevelUp => {
                 let nav = MenuNavInput::from_gamepad_and_keyboard(&gp_snap);
                 ui::overlays::render_level_up(&mut game, vp, nav);
+            }
+            ScreenState::StageTransition => {
+                let nav = MenuNavInput::from_gamepad_and_keyboard(&gp_snap);
+                ui::overlays::render_stage_transition(&mut game, vp, nav);
+            }
+            ScreenState::SectorClear => {
+                let nav = MenuNavInput::from_gamepad_and_keyboard(&gp_snap);
+                ui::overlays::render_sector_clear(&mut game, vp, nav);
             }
             ScreenState::GameOver { victory } => {
                 let nav = MenuNavInput::from_gamepad_and_keyboard(&gp_snap);

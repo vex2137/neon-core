@@ -7,7 +7,7 @@ use crate::game::state::Settings;
 use crate::player::SHIPS;
 use crate::progression::max_level_for_id;
 #[cfg(any(not(target_arch = "wasm32"), test))]
-use crate::progression::DIFFICULTIES;
+use crate::progression::{DIFFICULTIES, SCENARIOS, STAGES};
 #[cfg(any(not(target_arch = "wasm32"), test))]
 use std::path::{Path, PathBuf};
 
@@ -32,8 +32,11 @@ pub struct MetaSave {
     pub selected_ship: u32,
     pub unlocked_ships_mask: u32,
     pub difficulty: u32,
+    pub selected_scenario: u32,
     pub best_wave: u32,
+    pub best_stage: u32,
     pub best_kills: u32,
+    pub scenario_best_wave: [u32; 5],
     pub settings: Settings,
 }
 
@@ -59,8 +62,11 @@ impl Default for MetaSave {
             selected_ship: 0,
             unlocked_ships_mask: 1,
             difficulty: 0,
+            selected_scenario: 0,
             best_wave: 0,
+            best_stage: 0,
             best_kills: 0,
+            scenario_best_wave: [0; 5],
             settings: Settings::default(),
         }
     }
@@ -94,6 +100,8 @@ impl MetaSave {
             self.selected_ship = 0;
         }
         self.difficulty = self.difficulty.min((DIFFICULTIES.len() - 1) as u32);
+        self.selected_scenario = self.selected_scenario.min((SCENARIOS.len() - 1) as u32);
+        self.best_stage = self.best_stage.min(STAGES.len() as u32);
         self.settings = self.settings.validated();
         self
     }

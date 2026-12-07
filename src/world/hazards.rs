@@ -45,24 +45,34 @@ pub fn tick_hazard_spawner(
     wave: u32,
     wave_event: WaveEvent,
     diff: DifficultySpec,
+    hazard_rate_mult: f32,
+    force_early_hazards: bool,
     player_pos: Vec2,
     player_vel: Vec2,
     rng: &mut GameRng,
 ) {
-    let min_wave = if diff.id == 2 { 2 } else { 3 };
+    let min_wave = if force_early_hazards {
+        1
+    } else if diff.id == 2 {
+        2
+    } else {
+        3
+    };
     if wave < min_wave && wave_event != WaveEvent::Orbital {
         return;
     }
 
-    *spawn_timer -= dt;
+    *spawn_timer -= dt * hazard_rate_mult.clamp(0.5, 3.0);
     if *spawn_timer > 0.0 {
         return;
     }
 
-    let is_orbital = wave_event == WaveEvent::Orbital;
+    let is_orbital = wave_event == WaveEvent::Orbital || force_early_hazards;
     let h_div = 1.0 + diff.id as f32 * 0.16;
-    *spawn_timer = if is_orbital {
+    *spawn_timer = if wave_event == WaveEvent::Orbital {
         ((1.05 - wave as f32 * 0.04) / h_div).max(0.36)
+    } else if force_early_hazards {
+        ((1.9 - wave as f32 * 0.06) / h_div).max(0.55)
     } else {
         ((3.4 - wave as f32 * 0.14) / h_div).max(1.0)
     };

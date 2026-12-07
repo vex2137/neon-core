@@ -4,8 +4,10 @@ use super::{draw_centered_text, ui_button_v_focused, CYAN, GOLD, GREEN, PINK, PU
 use crate::game::{Game, ScreenState, Viewport};
 use crate::input::MenuNavInput;
 use crate::player::{ship_by_id, SHIPS};
-use crate::progression::{DIFFICULTIES, SHOP_ITEMS};
+use crate::progression::{DIFFICULTIES, SCENARIOS, SHOP_ITEMS};
 use macroquad::prelude::*;
+
+pub const MENU_TAB_COUNT: u8 = 5;
 
 /// Pure menu focus navigation step (testable headless without Macroquad window).
 pub fn step_menu_focus(
@@ -15,17 +17,25 @@ pub fn step_menu_focus(
     has_saved_run: bool,
 ) -> Option<usize> {
     if nav.prev_tab {
-        *shop_tab = if *shop_tab == 0 { 3 } else { *shop_tab - 1 };
+        *shop_tab = if *shop_tab == 0 {
+            MENU_TAB_COUNT - 1
+        } else {
+            *shop_tab - 1
+        };
         *focus_idx = 0;
         return None;
     }
     if nav.next_tab {
-        *shop_tab = (*shop_tab + 1) % 4;
+        *shop_tab = (*shop_tab + 1) % MENU_TAB_COUNT;
         *focus_idx = 0;
         return None;
     }
 
-    let card_count: usize = if *shop_tab == 3 { 4 } else { 5 };
+    let card_count: usize = match *shop_tab {
+        3 => SHIPS.len(),
+        4 => SCENARIOS.len(),
+        _ => 5,
+    };
     let diff_start = card_count;
     let action_start = diff_start + 3;
     let action_count: usize = if has_saved_run { 3 } else { 2 };
@@ -122,34 +132,50 @@ pub fn render_menu(game: &mut Game, vp: Viewport, nav: MenuNavInput) {
         (if compact { 30.0 } else { 36.0 }) * s,
         CYAN,
     );
+    let active_sc = game.scenario();
     let sub_hdr = if game.meta.best_wave > 0 {
         format!(
-            "SHARDS: {}  |  REKORD: FALA {} ({} KILLS)",
-            game.meta.shards, game.meta.best_wave, game.meta.best_kills
+            "SHARDS: {}  |  REKORD: POZ {} / FALA {}  |  TRYB: {}",
+            game.meta.shards,
+            game.meta.best_stage.max(1),
+            game.meta.best_wave,
+            active_sc.short_name
         )
     } else {
-        format!("SHARDS: {}", game.meta.shards)
+        format!(
+            "SHARDS: {}  |  SCENARIUSZ: {}",
+            game.meta.shards, active_sc.short_name
+        )
     };
     draw_centered_text(
         &sub_hdr,
         vw * 0.5 * s,
         (if compact { 66.0 } else { 77.0 }) * s,
-        (if compact { 14.0 } else { 15.5 }) * s,
+        (if compact { 13.5 } else { 15.0 }) * s,
         GOLD,
     );
 
-    // 4 Hangar tabs: BOJOWE | SURVIVAL | ENDGAME | STATKI (LB/RB switches tabs on gamepad)
+    // 5 Hangar tabs: BOJOWE | SURVIVAL | ENDGAME | STATKI | SCENARIUSZE
     let tab_y = if compact { 76.0 } else { 88.0 };
-    let tab_gap = 8.0;
-    let total_tab_w = (vw - vp.safe_x * 2.0).min(640.0);
-    let tab_w = (total_tab_w - tab_gap * 3.0) / 4.0;
+    let tab_gap = 6.0;
+    let total_tab_w = (vw - vp.safe_x * 2.0).min(720.0);
+    let tab_w = (total_tab_w - tab_gap * 4.0) / 5.0;
     let tab_h = if compact { 30.0 } else { 34.0 };
     let tab_start_x = vw * 0.5 - total_tab_w * 0.5;
-    let tab_defs: [(u8, &str, Color); 4] = [
+    let tab_defs: [(u8, &str, Color); 5] = [
         (0, if compact { "BOJOWE" } else { "BOJOWE (5)" }, CYAN),
         (1, if compact { "SURVIVAL" } else { "SURVIVAL (5)" }, GREEN),
         (2, if compact { "ENDGAME" } else { "ENDGAME (5)" }, GOLD),
-        (3, if compact { "STATKI" } else { "STATKI (4)" }, PURPLE),
+        (3, if compact { "STATKI" } else { "STATKI (5)" }, PURPLE),
+        (
+            4,
+            if compact {
+                "SCENARIUSZ"
+            } else {
+                "SCENARIUSZE (5)"
+            },
+            PINK,
+        ),
     ];
     for (t_idx, (tid, lbl, col)) in tab_defs.iter().enumerate() {
         let rx = tab_start_x + t_idx as f32 * (tab_w + tab_gap);
@@ -170,22 +196,81 @@ pub fn render_menu(game: &mut Game, vp: Viewport, nav: MenuNavInput) {
     let cols = if vw >= 620.0 { 2 } else { 1 };
     let start_y = tab_y + tab_h + 10.0;
     let active_tab = game.shop_tab;
-    let card_count: usize = if active_tab == 3 { 4 } else { 5 };
+    let card_count: usize = match active_tab {
+        3 => SHIPS.len(),
+        4 => SCENARIOS.len(),
+        _ => 5,
+    };
 
-    let cards_end_y: f32 = if active_tab == 3 {
+    let cards_end_y: f32 = if active_tab == 4 {
+        let card_w = if cols == 2 {
+            ((vw - vp.safe_x * 2.0 - 12.0) * 0.5).min(350.0)
+        } else {
+            (vw - vp.safe_x * 2.0).min(420.0)
+        };
+        let card_h = if compact { 46.0 } else { 54.0 };
+        let gap_y = 8.0;
+        let start_x = vw * 0.5 - (cols as f32 * card_w + (cols - 1) as f32 * 12.0) * 0.5;
+
+        for (i, sc) in SCENARIOS.iter().enumerate() {
+            let r = i / cols;
+            let c = i % cols;
+            let is_last_odd = cols == 2 && SCENARIOS.len() % 2 == 1 && i == SCENARIOS.len() - 1;
+            let rx = if is_last_odd {
+                vw * 0.5 - card_w * 0.5
+            } else {
+                start_x + c as f32 * (card_w + 12.0)
+            };
+            let ry = start_y + r as f32 * (card_h + gap_y);
+
+            let selected = game.meta.selected_scenario == sc.id;
+            let best_w = game.meta.scenario_best_wave[i];
+            let border = if selected { sc.color() } else { SLATE };
+            let title = if selected {
+                format!("{} [AKTYWNY]", sc.name)
+            } else if best_w > 0 {
+                format!("{} [FALA {}]", sc.name, best_w)
+            } else {
+                format!("{} [WYBIERZ]", sc.name)
+            };
+
+            let clicked = ui_button_v_focused(
+                Rect::new(rx, ry, card_w, card_h),
+                s,
+                &title,
+                Some(sc.desc),
+                border,
+                show_focus && focus_idx == i,
+            );
+            if clicked || activated_focus == Some(i) {
+                game.meta.selected_scenario = sc.id;
+                if game.persist_saves {
+                    game.meta.save();
+                }
+                game.sounds.play(&game.sounds.hit, sfx_gain, 0.55);
+            }
+        }
+        let rows = SCENARIOS.len().div_ceil(cols);
+        start_y + rows as f32 * (card_h + gap_y)
+    } else if active_tab == 3 {
         let card_w = if cols == 2 {
             ((vw - vp.safe_x * 2.0 - 12.0) * 0.5).min(340.0)
         } else {
             (vw - vp.safe_x * 2.0).min(400.0)
         };
-        let card_h = if compact { 58.0 } else { 70.0 };
-        let gap_y = 10.0;
+        let card_h = if compact { 46.0 } else { 54.0 };
+        let gap_y = 8.0;
         let start_x = vw * 0.5 - (cols as f32 * card_w + (cols - 1) as f32 * 12.0) * 0.5;
 
         for (i, ship) in SHIPS.iter().enumerate() {
             let r = i / cols;
             let c = i % cols;
-            let rx = start_x + c as f32 * (card_w + 12.0);
+            let is_last_odd = cols == 2 && SHIPS.len() % 2 == 1 && i == SHIPS.len() - 1;
+            let rx = if is_last_odd {
+                vw * 0.5 - card_w * 0.5
+            } else {
+                start_x + c as f32 * (card_w + 12.0)
+            };
             let ry = start_y + r as f32 * (card_h + gap_y);
 
             let unlocked = (game.meta.unlocked_ships_mask & (1_u32 << ship.id)) != 0;
@@ -424,5 +509,23 @@ pub fn render_menu(game: &mut Game, vp: Viewport, nav: MenuNavInput) {
             game.ui_focus.settings_idx = 0;
             game.state = ScreenState::Settings;
         }
+    }
+
+    // Subtle dynamic controller button prompt strip (PlayStation/Nintendo/Xbox glyphs)
+    if game.ui_focus.gamepad_nav_active || game.gamepad.last_snapshot.connected {
+        let gl = game.gamepad.layout();
+        let prompt = format!(
+            "[D-PAD] NAWIGACJA   {} WYBIERZ   {} ZAKLADKI   {} SKOCZ DO STARTU",
+            gl.confirm_label(),
+            gl.tabs_label(),
+            gl.back_label()
+        );
+        draw_centered_text(
+            &prompt,
+            vw * 0.5 * s,
+            (vh - 7.0) * s,
+            11.5 * s,
+            Color::from_rgba(165, 195, 225, 200),
+        );
     }
 }
